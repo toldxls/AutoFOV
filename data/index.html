@@ -10396,7 +10396,51 @@
                        '</div>';
             }).join('');
         }
-        if (status) { status.innerHTML = '&nbsp;'; }
+        // A recorded connection pile-up is the one thing here that isn't on the
+        // screen itself (no room at 240 px) — point at COPY, which lists it.
+        const pile = ((s.net && s.net.faults) || []).length;
+        if (status) {
+            if (pile) {
+                status.innerText = pile + ' connection pile-up' + (pile > 1 ? 's' : '') + ' recorded — COPY has the details';
+                status.style.color = '#ffaa00';
+            } else {
+                status.innerHTML = '&nbsp;';
+            }
+        }
+    }
+    // Text for the connection section of COPY: what's open now, then each
+    // recorded pile-up (/diag net.faults — the device files one when its
+    // connection table stays nearly full for a minute) with the table as it
+    // stood: one line per connection, newest first.
+    const NET_TCP_STATE = ['CLOSED', 'LISTEN', 'SYN_SENT', 'SYN_RCVD', 'ESTABLISHED', 'FIN_WAIT_1',
+                           'FIN_WAIT_2', 'CLOSE_WAIT', 'CLOSING', 'LAST_ACK', 'TIME_WAIT'];
+    function diagNetLines(n) {
+        const lines = [];
+        if (!n) return lines;
+        lines.push('connections: ' + (n.act || 0) + ' open now, peak ' + (n.peak || 0) + ' of ' + (n.max || 16) +
+                   ' this boot  (listener backlog ' + (n.pend || 0) + '/' + (n.backlog || 0) + ')');
+        const fl = n.faults || [];
+        if (!fl.length) return lines;
+        lines.push('connection pile-ups recorded (newest first):');
+        fl.forEach(f => {
+            // A device clock that was never set counts from boot — show uptime only.
+            const when = f.t > 1750000000 ? new Date(f.t * 1000).toLocaleString() : 'clock not set';
+            const why = [(f.why & 1) ? 'table nearly full' : '', (f.why & 2) ? 'listener backlog full' : '']
+                        .filter(Boolean).join(' + ');
+            lines.push('  ' + when + '  up ' + diagFmtUptime(f.up) + '  ' + why + '  ' +
+                       f.act + ' open (' + f.est + ' established, ' + f.cw + ' close-wait), peak ' + f.peak +
+                       '  backlog ' + f.pend + '/' + f.backlog + '  ws clients ' + f.ws +
+                       '  ' + (f.rec ? 'cleared after ' : 'NOT cleared, high for ') + diagFmtUptime(f.held) +
+                       '  heap ' + f.heap + 'K/' + f.minHeap + 'K  ' + (f.ver || '?'));
+            (f.c || []).forEach(c => {
+                const fl2 = [(c[4] & 1) ? 'unacked' : '', (c[4] & 2) ? 'unsent' : '', (c[4] & 4) ? 'refused-rx' : '',
+                             (c[4] & 8) ? 'not port 80' : ''].filter(Boolean).join(', ');
+                lines.push('    ' + ((c[4] & 16) ? 'ipv6' : '.' + c[1]) + ':' + c[2] + '  ' +
+                           (NET_TCP_STATE[c[0]] || 'state ' + c[0]) + '  idle ' + diagFmtUptime(c[3]) +
+                           (fl2 ? '  [' + fl2 + ']' : ''));
+            });
+        });
+        return lines;
     }
     async function copyDiagnostics() {
         const status = document.getElementById('diag-status');
@@ -10422,6 +10466,7 @@
         lines.push('browser socket drops (persisted): ' + _wd.length + '  (+ ' + (wsDrops.length - _wd.length) + ' ridden-out freezes)' +
                    (_wd[0] ? '  (last code ' + _wd[0].code + ' ' + wsCodeCause(_wd[0].code, _wd[0].why) + ' at ' + fmtT(_wd[0].t) + ')' : ''));
         lines.push('max sensor stall: ' + ((s.maxSensorStallMs || 0) / 1000).toFixed(1) + 's');
+        diagNetLines(s.net).forEach(l => lines.push(l));
         if (s.crashPc) {
             lines.push('LAST CRASH: ' + (s.crashTask || '?') + ' @ pc ' + s.crashPc +
                        (s.crashStale ? ' (DIFFERENT BUILD — decode against that .elf)' : '') +

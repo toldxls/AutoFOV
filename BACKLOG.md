@@ -31,6 +31,22 @@ here never bump the version.
   The device now files why each socket ended (`/diag` `wsEnds`: lwIP err −14
   peer reset / −13 local abort, ACK timeout, browser close code) — SOCKET →
   COPY prints them as `device end:` lines. **Next:** read them after a burst.
+- **Web server stopped accepting connections (12/24/26), cause unknown.** On
+  12.7.71, within its first hour: the device answered ping and mDNS but every
+  TCP connect to port 80 timed out (no refusal), so Update from GitHub failed
+  with "Auth failed: signal timed out". No panic or watchdog reset was logged,
+  so the AsyncTCP task wasn't stuck in a handler; the likeliest reading is
+  connections piling up until lwIP had no slot for a new one. A power cycle
+  cleared it and wiped the RAM counters. 12.7.71 was the first build to run the
+  11/26 `wsEnds` code (it re-points each WebSocket's onError/onTimeout), which
+  makes that the suspect, but the replacements match the library's handlers and
+  nothing in a read-through explains it. 12.7.70 ran 271 h and 566 h without
+  this. Added: `netWatchTick()` counts lwIP's open connections and the port-80
+  listener backlog every 5 s; a count that stays high for a minute files a
+  record in NVS `diag` (`nw*`) listing every open connection, and DIAGNOSTICS →
+  COPY prints it. **Unproven:** that a full table is what happened — a wedge
+  that leaves no record rules it out. **Next:** read the record after the next
+  wedge, or catch it on Serial before rebooting.
 - **TOF wedged until reboot (11/26/26), trigger unknown.** Chip powered but
   silent through self-heals, sleep/wake and an OTA restart — none of which
   reset the chip (XSHUT is not wired). Added: full re-init with a chip soft

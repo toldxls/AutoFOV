@@ -770,6 +770,154 @@ static void wsPendClose(uint32_t id) {
     portEXIT_CRITICAL(&wsEndMux);
 }
 
+// ── Connection-table watch (12/24/26) ───────────────────────────────────────
+// 12/24/26: the device answered ping and mDNS while every TCP connect to port
+// 80 timed out, and once power was pulled nothing was left to say why. lwIP
+// drops a SYN without a word in two cases — no free connection slot (16 of
+// them) or a full listener backlog — so loop()'s 5 s block counts both. A count
+// that stays high for a minute files ONE NetFaultRow in NVS "diag" (nw0..nw3)
+// with every open connection's state, peer and idle time; the row is rewritten
+// when the count comes back down (recovered = 1) and every 10 min while it
+// doesn't. Flash rather than g_rtc on purpose: with the web UI dead the way out
+// is pulling power, and RTC memory doesn't survive that.
+// Everything here is Core 1 (loop()) except the two atomics /diag reads.
+#define NET_TABLE_MAX   MEMP_NUM_TCP_PCB     // lwIP's active-connection limit (16)
+#define NET_TABLE_HIGH  (NET_TABLE_MAX - 4)  // normal use sits at 1–6; this many for a minute is not normal
+#define NET_HOLD_MS     60000UL
+#define NET_CONN_ROWS   16
+#define NET_FAULT_RING  4
+struct NetConn {
+    uint16_t idleS, rport;      // seconds since the peer last sent anything; peer port
+    uint8_t  state;             // lwIP tcp_state: 4 ESTABLISHED, 7 CLOSE_WAIT (peer closed, we haven't), …
+    uint8_t  ipLast;            // last octet of the peer's IPv4 address
+    uint8_t  flags;             // bit0 unacked data, bit1 unsent data, bit2 refused rx, bit3 not port 80, bit4 IPv6 peer
+    uint8_t  _pad;
+};
+struct NetSnap {
+    uint8_t active, tw, est, closeWait;   // active list / TIME-WAIT list / of active: ESTABLISHED, CLOSE_WAIT
+    uint8_t pend, backlog, ws, rows;      // port-80 listener accepts_pending / backlog; WS clients; conn[] used
+    NetConn conn[NET_CONN_ROWS];          // newest connection first
+};
+struct NetFaultRow {
+    uint32_t epoch;        // time() at detection (small = clock never set)
+    uint32_t uptimeSec;    // uptime at detection
+    uint16_t heldSec;      // how long the count has been high, as of the last write
+    uint8_t  recovered;    // 1 = it came back down; 0 = still high at the last write
+    uint8_t  why;          // bit0 connection table high, bit1 listener backlog full
+    uint16_t heapK, minHeapK;
+    uint8_t  peak, _pad[3];
+    NetSnap  snap;         // the table at detection
+    char     version[12];
+};
+static NetSnap     g_netSnap;
+static NetFaultRow g_netFault;             // the open episode's row
+static bool        netFaultOpen      = false;
+static uint8_t     g_netFaultSlot    = 0;
+static uint8_t     netFaultsThisBoot = 0;  // flash-wear cap
+static uint32_t    netHighSinceMs = 0, netFaultStartMs = 0, netFaultSavedMs = 0;
+static std::atomic<uint32_t> netNowPub{0};   // active | tw<<8 | pend<<16 | backlog<<24
+static std::atomic<uint32_t> netPeakPub{0};  // most active connections seen this boot
+
+// Walk lwIP's connection lists under its core lock (tcpip_api_call — the same
+// door AsyncTCP uses), so the lists can't change underneath us.
+static void netSnapTake() {
+    static NetSnap tmp;
+    memset(&tmp, 0, sizeof tmp);
+    struct tcpip_api_call_data call;
+    tcpip_api_call([](struct tcpip_api_call_data*) -> err_t {
+        int guard = 0;
+        for (struct tcp_pcb* p = tcp_active_pcbs; p && guard < 64; p = p->next, guard++) {
+            if (tmp.active < 255) tmp.active++;
+            if (p->state == ESTABLISHED) tmp.est++;
+            if (p->state == CLOSE_WAIT)  tmp.closeWait++;
+            if (tmp.rows >= NET_CONN_ROWS) continue;
+            NetConn& c = tmp.conn[tmp.rows++];
+            c.idleS = (uint16_t)min<uint32_t>(65535, (uint32_t)(tcp_ticks - p->tmr) / 2);   // tcp_ticks = 500 ms
+            c.rport = p->remote_port;
+            c.state = (uint8_t)p->state;
+            const bool v4 = IP_IS_V4_VAL(p->remote_ip);
+            c.ipLast = v4 ? ip4_addr4(ip_2_ip4(&p->remote_ip)) : 0;
+            c.flags  = (p->unacked ? 1 : 0) | (p->unsent ? 2 : 0) | (p->refused_data ? 4 : 0)
+                     | (p->local_port != 80 ? 8 : 0) | (v4 ? 0 : 16);
+        }
+        guard = 0;
+        for (struct tcp_pcb* p = tcp_tw_pcbs; p && guard < 64; p = p->next, guard++)
+            if (tmp.tw < 255) tmp.tw++;
+        guard = 0;
+        for (struct tcp_pcb_listen* l = tcp_listen_pcbs.listen_pcbs; l && guard < 32; l = l->next, guard++)
+            if (l->local_port == 80) { tmp.backlog = l->backlog; tmp.pend = l->accepts_pending; }
+        return ERR_OK;
+    }, &call);
+    g_netSnap = tmp;
+}
+
+// Persist g_netFault. isNew claims the next ring slot; later calls rewrite it.
+static void netFaultWrite(bool isNew) {
+    Preferences dp;
+    if (!dp.begin("diag", false)) return;
+    if (isNew) {
+        uint8_t head  = dp.getUChar("nwhead", 0);
+        uint8_t count = dp.getUChar("nwcount", 0);
+        g_netFaultSlot = head % NET_FAULT_RING;
+        dp.putUChar("nwhead", (head + 1) % NET_FAULT_RING);
+        dp.putUChar("nwcount", min<uint8_t>(NET_FAULT_RING, count + 1));
+    }
+    char key[8]; snprintf(key, sizeof key, "nw%u", (unsigned)g_netFaultSlot);
+    dp.putBytes(key, &g_netFault, sizeof g_netFault);
+    dp.end();
+    netFaultSavedMs = millis();
+}
+
+void netWatchTick() {
+    netSnapTake();
+    g_netSnap.ws = (uint8_t)min<size_t>(255, wsServer.count());
+    const NetSnap& s = g_netSnap;
+    netNowPub.store((uint32_t)s.active | ((uint32_t)s.tw << 8) | ((uint32_t)s.pend << 16)
+                    | ((uint32_t)s.backlog << 24), std::memory_order_relaxed);
+    if (s.active > netPeakPub.load(std::memory_order_relaxed))
+        netPeakPub.store(s.active, std::memory_order_relaxed);
+
+    const uint32_t now = millis();
+    const uint8_t  why = (s.active >= NET_TABLE_HIGH ? 1 : 0)
+                       | ((s.backlog && s.pend >= s.backlog) ? 2 : 0);
+    if (!why)                 netHighSinceMs = 0;
+    else if (!netHighSinceMs) netHighSinceMs = now ? now : 1;
+
+    if (!netFaultOpen) {
+        if (why && now - netHighSinceMs >= NET_HOLD_MS && netFaultsThisBoot < 4) {
+            netFaultsThisBoot++;
+            netFaultOpen    = true;
+            netFaultStartMs = netHighSinceMs;
+            memset(&g_netFault, 0, sizeof g_netFault);
+            g_netFault.epoch     = (uint32_t)time(nullptr);
+            g_netFault.uptimeSec = now / 1000;
+            g_netFault.heldSec   = (uint16_t)min<uint32_t>(65535, (now - netFaultStartMs) / 1000);
+            g_netFault.why       = why;
+            g_netFault.heapK     = (uint16_t)(ESP.getFreeHeap() / 1024);
+            g_netFault.minHeapK  = (uint16_t)(ESP.getMinFreeHeap() / 1024);
+            g_netFault.peak      = s.active;
+            g_netFault.snap      = s;
+            strncpy(g_netFault.version, BUILD_VERSION, sizeof(g_netFault.version) - 1);
+            netFaultWrite(true);
+            Serial.printf("[NET] connections piled up: %u open (%u close-wait), backlog %u/%u — recorded\n",
+                          (unsigned)s.active, (unsigned)s.closeWait, (unsigned)s.pend, (unsigned)s.backlog);
+        }
+        return;
+    }
+    // Close (count is back down) or refresh (still high, every 10 min) the open row.
+    if (s.active > g_netFault.peak) g_netFault.peak = s.active;
+    g_netFault.why |= why;
+    if (!why || now - netFaultSavedMs >= 600000UL) {
+        g_netFault.heldSec   = (uint16_t)min<uint32_t>(65535, (now - netFaultStartMs) / 1000);
+        g_netFault.recovered = why ? 0 : 1;
+        netFaultWrite(false);
+        if (!why) {
+            netFaultOpen = false;
+            Serial.printf("[NET] pile-up over after %u s\n", (unsigned)g_netFault.heldSec);
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // WEBSOCKET EVENT HANDLER  (runs on async task — enqueue only, no I²C/TFT)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2191,6 +2339,16 @@ static void startFullServer() {
             t["stall"]   = sensorMaxStallMs.load(std::memory_order_relaxed);
             t["now"]     = (uint32_t)time(nullptr);
         }
+        {   // open connections right now (netWatchTick; the recorded pile-ups follow the ring below)
+            JsonObject n = doc["net"].to<JsonObject>();
+            const uint32_t v = netNowPub.load(std::memory_order_relaxed);
+            n["act"]     = v & 0xFF;
+            n["tw"]      = (v >> 8) & 0xFF;
+            n["pend"]    = (v >> 16) & 0xFF;
+            n["backlog"] = (v >> 24) & 0xFF;
+            n["peak"]    = netPeakPub.load(std::memory_order_relaxed);
+            n["max"]     = NET_TABLE_MAX;
+        }
         JsonArray ring = doc.createNestedArray("ring");
         Preferences dp;
         dp.begin("diag", true);   // read-only
@@ -2231,6 +2389,31 @@ static void startFullServer() {
                 o["drdyErr"] = r.probe.drdyErr; o["drdy"] = r.probe.drdy;
                 o["rs"] = r.rs; o["is"] = r.is; o["ss"] = r.ss;
                 o["i2c"] = r.i2cErrs; o["heals"] = r.heals; o["ver"] = ver;
+            }
+        }
+        {   // connection pile-ups, newest first (NetFaultRow; a size mismatch = older format, skipped)
+            JsonArray nf = doc["net"]["faults"].to<JsonArray>();
+            uint8_t nh = dp.getUChar("nwhead", 0), nc = dp.getUChar("nwcount", 0);
+            for (int i = 0; i < nc && i < NET_FAULT_RING; i++) {
+                int idx = (nh - 1 - i + 2 * NET_FAULT_RING) % NET_FAULT_RING;
+                char key[8]; snprintf(key, sizeof(key), "nw%d", idx);
+                NetFaultRow r;
+                if (dp.getBytes(key, &r, sizeof(r)) != sizeof(r)) continue;
+                char ver[13]; memcpy(ver, r.version, 12); ver[12] = '\0';
+                JsonObject o = nf.add<JsonObject>();
+                o["t"] = r.epoch; o["up"] = r.uptimeSec; o["held"] = r.heldSec;
+                o["rec"] = r.recovered; o["why"] = r.why; o["peak"] = r.peak;
+                o["heap"] = r.heapK; o["minHeap"] = r.minHeapK;
+                o["act"] = r.snap.active; o["tw"] = r.snap.tw;
+                o["est"] = r.snap.est; o["cw"] = r.snap.closeWait;
+                o["pend"] = r.snap.pend; o["backlog"] = r.snap.backlog;
+                o["ws"] = r.snap.ws; o["ver"] = ver;
+                JsonArray cs = o["c"].to<JsonArray>();   // [state, ip last octet, peer port, idle s, flags]
+                for (int k = 0; k < r.snap.rows && k < NET_CONN_ROWS; k++) {
+                    const NetConn& c = r.snap.conn[k];
+                    JsonArray e = cs.add<JsonArray>();
+                    e.add(c.state); e.add(c.ipLast); e.add(c.rport); e.add(c.idleS); e.add(c.flags);
+                }
             }
         }
         dp.end();

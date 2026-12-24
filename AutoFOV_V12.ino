@@ -24,6 +24,9 @@
 #include <DNSServer.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
+#include "lwip/tcp.h"              // connection-table watch (netWatchTick, wifi tab) — included
+#include "lwip/priv/tcp_priv.h"    //   here for the same auto-prototype reason as the headers above
+#include "lwip/priv/tcpip_priv.h"
 #include <esp_ota_ops.h>   // esp_ota_get_running_partition() — real app-slot size for the Flash readout
 #include <esp_system.h>    // V12.5: esp_reset_reason() — boot diagnostics + boot-loop rollback
 #include <esp_task_wdt.h>  // V12.5: loopTask hardware watchdog (Core-1 freeze backstop)
@@ -1889,6 +1892,7 @@ const char* wifiGetPortalCode();           // patched3: random WPA2 code shown o
 void wifiNotifyStackComplete();            // stack-done WebSocket event
 void wifiNotifyStackStart();               // V12.6: stack-start WebSocket event
 void wifiNotifyStackAbort();               // V12.6: short/aborted-sequence WebSocket event
+void netWatchTick();                       // connection-table watch — loop()'s 5 s block
 void wifiNotifyTestAlert();                // pings webview beep on TEST ALERT press
 void wifiPushTofSample(float distMm, float sdMm, uint32_t n);  // V12.6: temp-cal point result
 void wifiPushTofZero(int ok, float offMm, float dMm, const char* msg);  // V12.6: SET HOME / ZERO result
@@ -6943,6 +6947,8 @@ void loop() {
       if (maxBlockKB < minMaxAllocKB.load(std::memory_order_relaxed))
         minMaxAllocKB.store(maxBlockKB, std::memory_order_relaxed);
       g_rtc.lastMaxAllocKB = minMaxAllocKB.load(std::memory_order_relaxed);
+
+      netWatchTick();   // open-connection counts; files a flash record if they pile up
     }
 
     // F3 — sensor-heartbeat monitor. The auto-reboot is DISABLED: on real
