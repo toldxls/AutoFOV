@@ -1570,8 +1570,12 @@
                 </div>
                 <!-- V12.5: web-only diagnostics (reset history) — a user in a
                      browser is exactly who needs it; the device has no such screen. -->
-                <div class="gfx-btn" style="left: 93px; top: 290px; width: 54px; height: 22px;
+                <div class="gfx-btn" style="left: 15px; top: 290px; width: 100px; height: 22px;
                      background-color: #5a3a00; font-size: 10px;" onclick="switchScreen('screen-diag')">DIAG</div>
+                <!-- Same two-tap warm restart as the REBOOT on the device's MEMORY screen. -->
+                <div id="mem-reboot" class="gfx-btn" style="left: 125px; top: 290px; width: 100px; height: 22px;
+                     background-color: #800000; font-size: 10px;" onclick="memRebootTap()"
+                     title="Restart the AutoFOV — tap twice">REBOOT</div>
                 <div class="gfx-btn btn-close-x" onclick="goBack('screen-settings')">X</div>
 
                 <!-- Heap bar -->
@@ -10211,6 +10215,34 @@
         h.style.display=(h.style.display==='block')?'none':'block'; }
     function memoryToggleHelp(){ const h=document.getElementById('memory-help');
         h.style.display=(h.style.display==='block')?'none':'block'; }
+
+    // REBOOT on MEMORY & INFO — two taps, like the device's own button: the
+    // first arms it ("SURE?") for 3 s, the second sends the restart. The
+    // device restarts about a second later and the dashboard reconnects by
+    // itself; it ignores the command while a firmware update is in progress.
+    let memRebootTimer = null, memRebootArmed = false;
+    function memRebootShow(text, bg) {
+        const b = document.getElementById('mem-reboot');
+        if (b) { b.textContent = text; b.style.backgroundColor = bg; }
+    }
+    function memRebootReset() {
+        if (memRebootTimer) { clearTimeout(memRebootTimer); memRebootTimer = null; }
+        memRebootArmed = false;
+        memRebootShow('REBOOT', '#800000');
+    }
+    function memRebootTap() {
+        if (memRebootTimer) { clearTimeout(memRebootTimer); memRebootTimer = null; }
+        if (!memRebootArmed) {
+            memRebootArmed = true;
+            memRebootShow('SURE?', '#c86400');
+            memRebootTimer = setTimeout(memRebootReset, 3000);
+            return;
+        }
+        memRebootArmed = false;
+        sendCommand('reboot', 1);
+        memRebootShow('REBOOTING…', '#555');
+        memRebootTimer = setTimeout(memRebootReset, 6000);
+    }
 
     // ─────────────────────────────────────────────────────────────────────────
     // FOV INFO / CAL GRAPH REFRESH
