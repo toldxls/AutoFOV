@@ -112,6 +112,19 @@
             pointer-events: none;
         }
         #shutter-sphere.firing { opacity: 1; }
+        /* Shot counter under the sphere. The box spans the 14 px from the
+           sphere's bottom edge (y=306) to the bottom of the display (y=320),
+           so the number sits centred between the two. */
+        #shot-count {
+            position: absolute;
+            left: 96px;  top: 306px;  width: 48px;  height: 14px;
+            line-height: 14px;  text-align: center;
+            font-size: 10px;  font-weight: bold;
+            color: var(--accent-green);
+            pointer-events: none;
+        }
+        /* Stack over — the final total stays up, greyed, until the next one starts. */
+        #shot-count.done { color: var(--text-disabled); }
 
         /* patched3: physical-LED mirror on the bezel.
            Mimics the active-low TRIGGER_LED wired to pin A3.
@@ -813,6 +826,7 @@
                 <!-- patched3: shaded-sphere shutter indicator. Last in
                      #screen-main so it z-orders above the calib block. -->
                 <div id="shutter-sphere"></div>
+                <div id="shot-count"></div>
             </div>
 
             <!-- ===================== SETTINGS (APP_SETTINGS) ===================== -->
@@ -9986,6 +10000,24 @@
         bezelLed.style.boxShadow  = glow;
     }
 
+    // Shot counter under the sphere on MAIN. `sp` rides every fast frame: the
+    // number of shots in the running sequence, or 0 when nothing is running.
+    // Once a sequence ends we leave its last count on screen, greyed, so the
+    // total is still readable — the next sequence's first shot replaces it.
+    function applyShotCount(n) {
+        n = n | 0;
+        if (n === applyShotCount._last) return;
+        applyShotCount._last = n;
+        const el = document.getElementById('shot-count');
+        if (!el) return;
+        if (n > 0) {
+            el.textContent = n;
+            el.classList.remove('done');
+        } else {
+            el.classList.add('done');
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // TOF SENSOR TOGGLES + REFRESH
     // ─────────────────────────────────────────────────────────────────────────
@@ -16175,6 +16207,7 @@
         }
         // V12.6: live frames-shot counter (0 = no active sequence).
         if (data.sp !== undefined) {
+            applyShotCount(data.sp);
             if (vibRepRecording && vibRepOpenFlag && data.sp > 0) {
                 const meta = document.getElementById('vibrep-meta');
                 if (meta) meta.innerText = 'RECORDING · frame ' + data.sp +
