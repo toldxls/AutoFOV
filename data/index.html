@@ -1085,6 +1085,9 @@
                 <div id="sensorinfo-info" class="help-btn" onclick="sensorInfoToggleHelp()"
                      title="What these settings do"
                      style="position:absolute; left: 150px; top: 8px;">?</div>
+                <!-- Web-only TOF HEALTH: live chip probe + the silent-episode records. -->
+                <div class="gfx-btn" style="left:108px; top:8px; width:38px; height:22px; background-color:#1f5a4a; font-size:8px;"
+                     title="Chip-level health probe and the history of silent episodes" onclick="switchScreen('screen-tofhealth')">HEALTH</div>
                 <div class="gfx-btn btn-close-x" onclick="goBack('screen-main')">X</div>
                 <!-- How-to overlay for the two toggles below. Tap anywhere on it to close. -->
                 <div id="sensorinfo-help" onclick="sensorInfoToggleHelp()"
@@ -1778,6 +1781,41 @@
                  tagged and greyed; retries that never connected are not drops.
                  Persisted in localStorage so a reload doesn't erase the evidence;
                  CLEAR wipes it. -->
+            <!-- ===================== TOF HEALTH (web-only) ====================== -->
+            <div id="screen-tofhealth" class="screen">
+                <div class="title-stripe" style="left:5px; top:5px; width:100px; background:#1f5a4a;">TOF HEALTH</div>
+                <div class="gfx-btn btn-close-x" onclick="goBack('screen-sensorinfo')">X</div>
+
+                <div class="gfx-text" style="left:15px; top:44px; color:var(--text-disabled);">State:</div>
+                <div id="tofh-state" class="gfx-text" style="right:15px; top:44px; color:var(--text-primary);">—</div>
+                <div class="gfx-text" style="left:15px; top:62px; color:var(--text-disabled);"
+                     title="This boot: stop/start self-heals after 10 s of silence, and full chip re-inits (soft reset) after 30 s">Heals / re-inits:</div>
+                <div id="tofh-heals" class="gfx-text" style="right:15px; top:62px; color:var(--text-primary);">—</div>
+                <div class="gfx-text" style="left:15px; top:80px; color:var(--text-disabled);"
+                     title="This boot: failed I2C transactions, and the longest the sensor task went without running">I2C errs / stall:</div>
+                <div id="tofh-bus" class="gfx-text" style="right:15px; top:80px; color:var(--text-primary);">—</div>
+
+                <div style="position:absolute; left:10px; top:98px; width:220px; height:1px; background:#303030;"></div>
+                <div class="gfx-text" style="left:15px; top:102px; color:var(--text-disabled); font-size:9px;">LIVE PROBE</div>
+                <div id="tofh-verdict" style="position:absolute; left:15px; top:115px; width:210px; height:26px;
+                     font-size:10px; line-height:13px; color:var(--text-disabled);">tap PROBE to ask the chip</div>
+                <div id="tofh-raw" style="position:absolute; left:15px; top:144px; width:210px; height:34px; overflow:hidden;
+                     font-family:monospace; font-size:9px; line-height:11px; color:var(--text-disabled); white-space:pre;"></div>
+
+                <div style="position:absolute; left:10px; top:180px; width:220px; height:1px; background:#303030;"></div>
+                <div class="gfx-text" style="left:15px; top:184px; color:var(--text-disabled); font-size:9px;"
+                     title="Each time the sensor stayed silent 30 s or more. Saved on the device, so a record survives the reboot.">SILENT EPISODES (newest first)</div>
+                <div id="tofh-faults" style="position:absolute; left:15px; top:197px; width:214px; height:62px; overflow-y:auto;
+                     font-family:monospace; font-size:9px; line-height:12px; color:var(--text-primary); white-space:pre;"></div>
+
+                <div style="position:absolute; left:10px; top:262px; width:220px; height:1px; background:#303030;"></div>
+                <div class="gfx-btn" style="left:30px; top:268px; width:80px; height:30px; background:#1f5a4a; border:1px solid #2a9a7a; font-size:11px;"
+                     onclick="tofhProbe()">PROBE</div>
+                <div class="gfx-btn" style="left:130px; top:268px; width:80px; height:30px; background:#2a1a3a; border:1px solid #5a2a7a; font-size:11px;"
+                     onclick="tofhCopy()">COPY</div>
+                <div id="tofh-status" class="gfx-text" style="width:240px; text-align:center; top:301px; font-size:9px; color:var(--text-disabled);"></div>
+            </div>
+
             <div id="screen-wsdiag" class="screen">
                 <div class="title-stripe" style="left:5px; top:5px; width:80px; background:#00968C;">SOCKET</div>
                 <div class="gfx-btn btn-close-x" onclick="goBack('screen-wifiinfo')">X</div>
@@ -4369,6 +4407,7 @@
         if (id === 'screen-timeout')     updateTimeoutUI();
         if (id === 'screen-wifiinfo')    updateWifiInfoUI();
         if (id === 'screen-wsdiag')      updateWsDiagUI();
+        if (id === 'screen-tofhealth')   updateTofHealthUI();
         if (id === 'screen-ota')         otaReset();
         if (id === 'screen-autoremote')  ntfyScreenInit();
         if (id === 'screen-sensorinfo')  { document.getElementById('sensorinfo-help').style.display='none'; refreshSensorInfoUI(); }
@@ -6103,7 +6142,8 @@
             document.getElementById('tofdbg-io').innerText =
                 j.count + ' events since clear' +
                 (j.dropped ? ' (+' + j.dropped + ' rate-capped)' : '') + rate +
-                (j.heals ? ' · ' + j.heals + ' sensor self-heal' + (j.heals > 1 ? 's' : '') : '');
+                (j.heals ? ' · ' + j.heals + ' sensor self-heal' + (j.heals > 1 ? 's' : '') +
+                    (j.reinits ? ' (' + j.reinits + ' full re-init)' : '') : '');
             if (!j.events || !j.events.length) { el.innerText = 'no topology changes logged yet'; return; }
             el.innerHTML = j.events.slice().reverse().map(e =>
                 tofdbgWhen(e.ms, j.now) +
@@ -6217,6 +6257,9 @@
                         : (r.length > 6 && isFinite(r[6])) ? r[6] / 10 : null;
         const usedImu = rows.some(r => r.length > 7 && r[7] !== -32768);
         const tr = rows.filter(r => tval(r) !== null);
+        // Level-vs-temperature (fit + scatter) and the stats line see only the
+        // static cluster — the time trend above keeps the whole history.
+        const trS = tofStaticRows(tr);
         let scat = null;                         // fit handed to the scatter below
         if (tr.length >= 2) {
             const ts = tr.map(tval);
@@ -6238,7 +6281,7 @@
             if (fit) {
                 // Cold rows (flags bit1: TOF warming up / re-locking) carry a
                 // start-up bias, not a temperature response — plotted, never fitted.
-                const tw = tr.filter(r => !tofRowCold(r)), nCold = tr.length - tw.length;
+                const tw = trS.filter(r => !tofRowCold(r)), nCold = trS.length - tw.length;
                 const tws = tw.map(tval);
                 const wMin = tws.length ? Math.min(...tws) : 0, wMax = tws.length ? Math.max(...tws) : 0;
                 if (tw.length >= 8 && (wMax - wMin) >= 1.5) {
@@ -6264,8 +6307,21 @@
                 }
             }
         } else if (fit) fit.style.display='none';
-        tofdbgDrawScatter(tr, tval, scat);
-        tofdbgStats(rows, j);
+        tofdbgDrawScatter(trS, tval, scat);
+        const rowsS = tofStaticRows(rows);
+        tofdbgStats(rowsS, j, rows.length - rowsS.length);
+    }
+    // The static cluster of a trend: rows within ±5 mm of the median warm
+    // level — the same rule TEMP CAL's passive set uses (tofcalFetchPassive).
+    // A soak passes whole; rows logged at another rack position drop out.
+    // Without it one afternoon at 18 mm in a 125 mm log set the scatter's y
+    // range to 107 mm (the drift a flat line), put a 107 mm "span" in the
+    // stats and would have wrecked the passive fit (11/27/26).
+    function tofStaticRows(rows) {
+        const warm = rows.filter(r => r[1] > 0 && !tofRowCold(r));
+        if (warm.length < 8) return rows;
+        const lv = warm.map(r => r[1]).sort((a, b) => a - b), med = lv[lv.length >> 1];
+        return rows.filter(r => Math.abs(r[1] - med) <= 50);   // tenths of a mm
     }
     // Level vs temperature — the trend's other axis. Thermal drift is a tight
     // diagonal cloud (its slope IS the passive fit); non-thermal walk smears
@@ -6397,7 +6453,7 @@
     // The trend in numbers: where the level sits against the window, how fast
     // it is walking, and how many [L] steps the log saw — one glance, no
     // scrolling. The event log stays for the per-event detail.
-    function tofdbgStats(rows, j) {
+    function tofdbgStats(rows, j, nOff) {
         const el = document.getElementById('tofdbg-stats');
         if (!el || !rows || rows.length < 2) return;
         const ys = rows.map(r => r[1] / 10), n = ys.length, last = ys[n - 1];
@@ -6417,7 +6473,8 @@
         el.innerHTML =
             'now <b>' + last.toFixed(1) + '</b> mm \u00b7 window ' + lo.toFixed(1) + '\u2013' + hi.toFixed(1) +
             ' (span <b>' + (hi - lo).toFixed(1) + '</b>, \u03c3 ' + sd.toFixed(2) + ') over ' +
-            span.toFixed(1) + ' h / ' + n + ' pts<br>' +
+            span.toFixed(1) + ' h / ' + n + ' pts' +
+            (nOff ? ' <span style="color:#7a958c" title="Trend rows more than 5 mm from the median level — logged at another rack position. Left out of this line, the scatter and the passive fit; still drawn on the trend above.">(' + nOff + ' off-level left out)</span>' : '') + '<br>' +
             'walk <b>' + sg(rate.toFixed(2)) + ' mm/h</b> (fit)' +
             (back !== null ? ' \u00b7 last hour ' + sg((last - back).toFixed(1)) + ' mm' : '') +
             ' \u00b7 [L] steps <b>' + steps.length + '</b>' +
@@ -15302,7 +15359,8 @@
                            ((_wsdDiag.wifiDrops || 0) ? ' (r' + (_wsdDiag.lastDropReason || 0) + ')' : '');
             dv.title = 'dc = WebSocket client disconnects this boot, any cause (every browser reload counts)\n' +
                        'stall = sockets the device closed for a 15 s full queue\n' +
-                       'wifi = real STA link drops (these also land in DIAGNOSTICS)';
+                       'wifi = real STA link drops (these also land in DIAGNOSTICS)' +
+                       (wsEndLines().length ? '\n\nlast socket ends, as the device saw them:\n' + wsEndLines().join('\n') : '');
         };
         paint();
         if (skipFetch) return;
@@ -15311,6 +15369,136 @@
             .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
             .then(j => { _wsdDiag = j; if (state.screen === 'screen-wsdiag') paint(); })
             .catch(e => { if (st && state.screen === 'screen-wsdiag') st.innerText = 'device counters unavailable (' + e.message + ')'; });
+    }
+    // ── TOF HEALTH (web-only) ────────────────────────────────────────────────
+    // Live counters + the persisted silent-episode records come from /diag
+    // (j.tof); PROBE asks the chip itself over the socket ({"tofProbe":{…}}).
+    // A record with rec 0 is an episode nothing fixed before the reboot.
+    let _tofhDiag = null, _tofhProbe = null, _tofhProbeAt = 0, _tofhTimer = null;
+    const tofhHx = v => v === undefined ? '--' : (v & 255).toString(16).toUpperCase().padStart(2, '0');
+    const tofhDur = s => s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h';
+    // Plain-language reading of a probe (or a stored record's chip fields).
+    // Returns [text, isFault]. Ordered by how fundamental the failure is.
+    function tofhChipVerdict(p) {
+        if (p.lines !== 3) return [(p.lines === 1 ? 'SCL' : p.lines === 2 ? 'SDA' : 'SDA and SCL') + ' held low — the I2C bus itself is stuck', true];
+        if (p.ack) return ['chip does not answer at 0x29 (' + (p.ack === 2 ? 'NACK' : p.ack === 5 ? 'timeout' : 'bus error ' + p.ack) + ')', true];
+        if (p.regErrs) return [p.regErrs + ' of 7 register reads failed', true];
+        if (p.model === 0 || p.model === 255) return ['chip ID reads ' + tofhHx(p.model) + ' — not a live sensor', true];
+        if (!(p.fw & 1)) return ['chip answers but its firmware is not booted', true];
+        if (p.drdyErr) return ['data-ready query failed (driver error ' + p.drdyErr + ')', true];
+        return ['chip answers normally on the bus', false];
+    }
+    function tofhProbeVerdict(p) {
+        if (!p.ok) return ['I2C bus was held by another task for over 0.5 s — wedged (task last ran ' + tofhDur(Math.round(p.hbMs / 1000)) + ' ago)', true];
+        const c = tofhChipVerdict(p);
+        if (c[1]) return c;
+        if (p.asleep) return ['asleep (stopped on purpose) — ' + c[0], false];
+        if (p.startErr !== 127) return (p.stopErr || p.startErr)
+            ? ['silent, and the restart FAILED (stop ' + p.stopErr + ', start ' + p.startErr + ')', true]
+            : ['silent ' + (p.frameMs < 0 ? 'since boot' : tofhDur(Math.round(p.frameMs / 1000))) + ' though the chip answers — restart accepted, watch for frames', true];
+        return ['healthy — ranging, last frame ' + p.frameMs + ' ms ago', false];
+    }
+    const tofhRaw = p => 'bus ' + (p.lines === 3 ? 'ok' : 'L' + p.lines) + '  ack ' + p.ack + '  id ' + tofhHx(p.model) + '/' + tofhHx(p.mtype) + '  fw ' + tofhHx(p.fw) + '\n' +
+        'mode ' + tofhHx(p.mode) + '  int ' + tofhHx(p.intr) + '  rs ' + tofhHx(p.rstat) + '  tio ' + tofhHx(p.tio) + '\n' +
+        'drdy ' + p.drdy + ' (err ' + p.drdyErr + ')';
+    function tofhFaultHead(f, nowEpoch) {
+        // epoch is only real once SNTP has run; otherwise fall back to uptime
+        const when = f.t > 1600000000
+            ? new Date(f.t * 1000).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+            : 'up ' + tofhDur(f.up);
+        return when + '  ' + tofhDur(f.silent) + (f.rec ? '  recovered' : '  NOT recovered') + '  ×' + f.reinits;
+    }
+    const tofhFaultDetail = f => tofhChipVerdict(f)[0] + '; re-init codes ' + f.rs + '/' + f.is + '/' + f.ss +
+        '; i2c errs ' + f.i2c + ', heals ' + f.heals + '; v' + f.ver;
+    function tofhPaint() {
+        const g = id => document.getElementById(id);
+        if (!g('tofh-state')) return;
+        const t = (_tofhDiag && _tofhDiag.tof) || null;
+        // newest source wins for the live rows: a probe reply carries the same counters
+        const live = (_tofhProbe && _tofhProbeAt >= ((_tofhDiag && _tofhDiag._at) || 0)) ? _tofhProbe : t;
+        if (live) {
+            const st = g('tofh-state');
+            if (live.asleep)            { st.innerText = 'asleep';                st.style.color = 'var(--text-disabled)'; }
+            else if (live.frameMs < 0)  { st.innerText = 'NO FRAME THIS BOOT';    st.style.color = '#ff5050'; }
+            else if (live.frameMs > 3000) { st.innerText = 'SILENT ' + tofhDur(Math.round(live.frameMs / 1000)); st.style.color = '#ff5050'; }
+            else                        { st.innerText = 'ranging';               st.style.color = 'var(--accent-green)'; }
+            g('tofh-heals').innerText = (live.heals || 0) + ' / ' + (live.reinits || 0);
+            g('tofh-heals').style.color = (live.heals || live.reinits) ? '#ffaa00' : 'var(--text-primary)';
+            g('tofh-bus').innerText = (live.i2c !== undefined ? live.i2c : (_tofhDiag.i2cErrs || 0)) + ' / ' +
+                                      (live.stall ? (live.stall / 1000).toFixed(1) + ' s' : '—');
+        }
+        if (_tofhProbe) {
+            const v = tofhProbeVerdict(_tofhProbe);
+            g('tofh-verdict').innerText = v[0];
+            g('tofh-verdict').style.color = v[1] ? '#ff7070' : 'var(--accent-green)';
+            g('tofh-raw').innerText = _tofhProbe.ok ? tofhRaw(_tofhProbe) : '';
+        }
+        const fl = (t && t.faults) || [];
+        g('tofh-faults').innerHTML = fl.map(f =>
+            '<div title="' + tofhFaultDetail(f).replace(/"/g, '&quot;') + '" style="color:' + (f.rec ? 'var(--text-primary)' : '#ff7070') + '">' +
+            tofhFaultHead(f) + '</div>').join('') ||
+            '<div style="color:var(--text-disabled); white-space:normal;">none recorded — the sensor has not gone silent for 30 s since this record began</div>';
+    }
+    function updateTofHealthUI() {
+        tofhPaint();
+        const st = document.getElementById('tofh-status'); if (st) st.innerText = '';
+        calioAuthedFetch('/diag', { cache: 'no-store', timeoutMs: 5000 })
+            .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(j => { j._at = Date.now(); _tofhDiag = j; if (state.screen === 'screen-tofhealth') tofhPaint(); })
+            .catch(e => { if (st && state.screen === 'screen-tofhealth') st.innerText = 'device record unavailable (' + e.message + ')'; });
+    }
+    function tofhProbe() {
+        const st = document.getElementById('tofh-status');
+        if (st) st.innerText = 'probing…';
+        clearTimeout(_tofhTimer);
+        _tofhTimer = setTimeout(() => { if (st) st.innerText = 'no reply — is the link up?'; }, 3000);
+        sendCommand('tofProbe', 1);
+    }
+    function tofhOnProbe(p) {
+        clearTimeout(_tofhTimer);
+        _tofhProbe = p; _tofhProbeAt = Date.now();
+        const st = document.getElementById('tofh-status'); if (st) st.innerText = 'probed ' + fmtT(_tofhProbeAt);
+        if (state.screen === 'screen-tofhealth') tofhPaint();
+    }
+    function tofhCopy() {
+        const t = (_tofhDiag && _tofhDiag.tof) || {};
+        const lines = ['AutoFOV TOF health' + (_tofhDiag && _tofhDiag.ver ? ' (v' + _tofhDiag.ver + ')' : '')];
+        lines.push('this boot: ' + (t.asleep ? 'asleep' : t.frameMs < 0 ? 'no frame yet' : 'last frame ' + t.frameMs + ' ms ago') +
+                   ', heals ' + (t.heals || 0) + ', re-inits ' + (t.reinits || 0) +
+                   ', i2c errs ' + ((_tofhDiag && _tofhDiag.i2cErrs) || 0) + ', worst task stall ' + (t.stall || 0) + ' ms');
+        if (_tofhProbe) {
+            lines.push('probe ' + new Date(_tofhProbeAt).toLocaleString() + ': ' + tofhProbeVerdict(_tofhProbe)[0]);
+            if (_tofhProbe.ok) lines.push('  ' + tofhRaw(_tofhProbe).replace(/\n/g, '  ') +
+                (_tofhProbe.startErr !== 127 ? '  restart ' + _tofhProbe.stopErr + '/' + _tofhProbe.startErr : ''));
+        }
+        (t.faults || []).forEach(f => {
+            lines.push('episode: ' + tofhFaultHead(f) + ' re-init(s)');
+            lines.push('  ' + tofhFaultDetail(f));
+            lines.push('  ' + tofhRaw(f).replace(/\n/g, '  '));
+        });
+        if (!(t.faults || []).length) lines.push('no silent episodes recorded');
+        const text = lines.join('\n');
+        const st = document.getElementById('tofh-status');
+        const done = () => { if (st) st.innerText = 'copied'; };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(() => { vibRepCopyFallback(text); done(); });
+        else { vibRepCopyFallback(text); done(); }
+    }
+
+    // Device-side verdict on its last socket ends (/diag wsEnds, newest first).
+    // rst = the browser's side (or the path) reset the connection; abort = the
+    // device's own TCP stack gave up; ack timeout = the browser stopped ACKing;
+    // ws#### = close code the browser sent; closed = orderly (reload, nav).
+    function wsEndCause(e) {
+        if (e[4]) return 'ws' + e[4];
+        if (e[3]) return 'ack timeout';
+        if (e[2] === -14) return 'rst by peer';
+        if (e[2] === -13) return 'device abort';
+        if (e[2]) return 'lwip ' + e[2];
+        return 'closed';
+    }
+    function wsEndLines() {
+        const a = (_wsdDiag && _wsdDiag.wsEnds) || [];
+        return a.map(e => fmtDown(e[0] * 1000) + ' ago  ' + wsEndCause(e) + '  (lived ' + fmtDown(e[1] * 1000) + ')');
     }
     function wsDiagClear() {
         wsDrops = []; wsDropsSave();
@@ -15321,6 +15509,7 @@
     function wsDiagCopy() {
         const lines = ['AutoFOV socket drops (' + wsDrops.filter(wsIsDrop).length + ', + ' + wsDrops.filter(d => !wsIsDrop(d)).length + ' ridden-out freezes)'];
         if (_wsdDiag) lines.push('device: ws disconnects ' + (_wsdDiag.wsDisconnects || 0) + ', ws stall closes ' + (_wsdDiag.wsStallCloses || 0) + ', wifi drops ' + (_wsdDiag.wifiDrops || 0) + ' (last reason ' + (_wsdDiag.lastDropReason || 0) + ')');
+        wsEndLines().forEach(l => lines.push('device end: ' + l));
         wsDrops.forEach(d => lines.push(new Date(d.t).toLocaleString() + '  ' + d.code + '  ' + wsCodeCause(d.code, d.why) +
             (d.why === 'freeze' ? '  for ' + fmtDown(d.down) : '  down ' + fmtDown(d.down) + (d.gap ? '  after ' + fmtDown(d.gap) + ' silent' : '')) + (d.bg ? '  [tab hidden]' : '') + (d.clean ? '  clean' : '') + (d.ctx ? '  {' + d.ctx + '}' : '')));
         const text = lines.join('\n');
@@ -16335,6 +16524,7 @@
         // ── V12.6: TOF temp-cal point result (2 s device-side average) ──
         if (data.tofSample !== undefined) tofcalOnSample(data.tofSample);
         if (data.tofZero !== undefined) tofzeroOnResult(data.tofZero);
+        if (data.tofProbe !== undefined) tofhOnProbe(data.tofProbe);
         if (data.tofHome !== undefined) { state.tofHome = data.tofHome; tofzeroStatusIdle(); }
         if (data.calAmbC !== undefined) state.calAmbC = data.calAmbC;
         if (data.tcSpan !== undefined) state.tcSpan = data.tcSpan;

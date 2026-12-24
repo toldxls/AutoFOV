@@ -714,6 +714,62 @@ static bool isLocalCalActive() {
            (currentMode == CAL_REVIEW && !calReviewReadOnly);
 }
 
+// ── Why each WebSocket ended (11/26/26) ─────────────────────────────────────
+// The browser reports every abrupt end as an opaque 1006 and the device only
+// counted disconnects, so bursts of instant "link died" rows had no owner. The
+// library never surfaces the transport's verdict (its onError only logs at
+// verbose), so CONNECT re-points the AsyncClient's onError/onTimeout at these
+// and the DISCONNECT files one row in an 8-deep ring for /diag:
+//   err  — lwIP code: -14 ERR_RST = the PEER (or something on the path) reset
+//          the connection; -13 ERR_ABRT = this device's own stack aborted it.
+//   to   — AsyncTCP ACK timeout (WS_ACK_TIMEOUT_MS): the peer stopped ACKing.
+//   code — WebSocket close code the browser sent (>1001 only; 1002/1007 = it
+//          rejected one of OUR frames).
+//   none of the three — an orderly TCP close: page reload/navigation, or the
+//          tail of a stall close.
+// Mostly AsyncTCP-task state; the short critical section covers a disconnect
+// arriving from a Core-1 close path.
+struct WsEndRow  { uint32_t id, atMs, upMs; int8_t err; uint8_t to; uint16_t code; };
+struct WsPendRow { uint32_t id, connMs;     int8_t err; uint8_t to; uint16_t code; };
+static WsEndRow  wsEnds[8];
+static uint32_t  wsEndCount = 0;
+static WsPendRow wsPend[8];
+static portMUX_TYPE wsEndMux = portMUX_INITIALIZER_UNLOCKED;
+static void wsPendOpen(uint32_t id) {
+    portENTER_CRITICAL(&wsEndMux);
+    int k = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!wsPend[i].id) { k = i; break; }
+        if ((int32_t)(wsPend[i].connMs - wsPend[k].connMs) < 0) k = i;   // none free → recycle the oldest
+    }
+    wsPend[k].id = id; wsPend[k].connMs = millis();
+    wsPend[k].err = 0; wsPend[k].to = 0; wsPend[k].code = 0;
+    portEXIT_CRITICAL(&wsEndMux);
+}
+static void wsPendNote(uint32_t id, int8_t err, uint8_t to, uint16_t code) {
+    portENTER_CRITICAL(&wsEndMux);
+    for (int i = 0; i < 8; i++) if (wsPend[i].id == id) {
+        if (err)  wsPend[i].err  = err;
+        if (to)   wsPend[i].to   = 1;
+        if (code) wsPend[i].code = code;
+        break;
+    }
+    portEXIT_CRITICAL(&wsEndMux);
+}
+static void wsPendClose(uint32_t id) {
+    uint32_t now = millis();
+    portENTER_CRITICAL(&wsEndMux);
+    for (int i = 0; i < 8; i++) if (wsPend[i].id == id) {
+        int k = wsEndCount % 8;
+        wsEnds[k].id = id;  wsEnds[k].atMs = now;  wsEnds[k].upMs = now - wsPend[i].connMs;
+        wsEnds[k].err = wsPend[i].err;  wsEnds[k].to = wsPend[i].to;  wsEnds[k].code = wsPend[i].code;
+        wsEndCount++;
+        wsPend[i].id = 0;
+        break;
+    }
+    portEXIT_CRITICAL(&wsEndMux);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // WEBSOCKET EVENT HANDLER  (runs on async task — enqueue only, no I²C/TFT)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -743,7 +799,21 @@ static void onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* client,
         // stall closes, zero STA drops). Sit just past the stall window instead
         // (see WS_ACK_TIMEOUT_MS); lwIP keeps retransmitting meanwhile and the
         // per-client queue is bounded.
-        if (client->client()) client->client()->setAckTimeout(WS_ACK_TIMEOUT_MS);
+        wsPendOpen(client->id());
+        if (AsyncClient* ac = client->client()) {
+            ac->setAckTimeout(WS_ACK_TIMEOUT_MS);
+            // Cause capture (see the wsEnds block). Both replace library
+            // handlers: its onError only logs, its onTimeout only closes —
+            // which the replacement still does.
+            void* tag = (void*)(uintptr_t)client->id();
+            ac->onError([](void* a, AsyncClient*, int8_t e) {
+                wsPendNote((uint32_t)(uintptr_t)a, e, 0, 0);
+            }, tag);
+            ac->onTimeout([](void* a, AsyncClient* c, uint32_t) {
+                wsPendNote((uint32_t)(uintptr_t)a, 0, 1, 0);
+                c->close();
+            }, tag);
+        }
 
 
     } else if (type == WS_EVT_DATA) {
@@ -795,10 +865,14 @@ static void onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* client,
         Serial.printf("[WS] client #%u disconnected\n", client->id());
         wsDisconnects.fetch_add(1, std::memory_order_relaxed);   // any cause (→ /diag)
         wsLiveRemove(client->id());      // before the object is torn down
+        wsPendClose(client->id());
 
         wsServer.cleanupClients();
     } else if (type == WS_EVT_ERROR) {
-        Serial.printf("[WS] error on client #%u\n", client->id());
+        // arg = the close code the browser sent (library forwards > 1001 only)
+        uint16_t code = arg ? *(uint16_t*)arg : 0;
+        Serial.printf("[WS] error on client #%u (close code %u)\n", client->id(), (unsigned)code);
+        wsPendNote(client->id(), 0, 0, code);
 
     }
 }
@@ -2059,6 +2133,20 @@ static void startFullServer() {
         doc["lastDropReason"] = g_lastRuntimeDisconnReason;       // wifi_err_reason_t code
         doc["wsStallCloses"]  = wsStallCloses.load(std::memory_order_relaxed);   // WS clients closed for a full TX queue
         doc["wsDisconnects"]  = wsDisconnects.load(std::memory_order_relaxed);   // WS client disconnects, any cause
+        {   // last 8 socket ends, newest first: [age s, lived s, lwIP err, ack-timeout, close code]
+            WsEndRow rows[8]; uint32_t cnt;
+            portENTER_CRITICAL(&wsEndMux);
+            memcpy(rows, wsEnds, sizeof rows); cnt = wsEndCount;
+            portEXIT_CRITICAL(&wsEndMux);
+            JsonArray ends = doc["wsEnds"].to<JsonArray>();
+            uint32_t n = cnt < 8 ? cnt : 8, nowE = millis();
+            for (uint32_t k = 0; k < n; k++) {
+                const WsEndRow& r = rows[(cnt - 1 - k) % 8];
+                JsonArray e = ends.add<JsonArray>();
+                e.add((nowE - r.atMs) / 1000); e.add(r.upMs / 1000);
+                e.add(r.err); e.add(r.to); e.add(r.code);
+            }
+        }
         // Last panic's location, from the flash coredump (ELF). Parsed once and
         // cached — a crashPc + crashTask here pins where the device last crashed;
         // decode with: xtensa-esp32s3-elf-addr2line -e <build>.elf <crashPc>.
@@ -2092,6 +2180,17 @@ static void startFullServer() {
                 bt.add(a);
             }
         }
+        {   // TOF health: live counters (the persisted silent episodes follow the ring below)
+            JsonObject t = doc["tof"].to<JsonObject>();
+            const uint32_t lf = tofLastRealFrameMs.load(std::memory_order_acquire);
+            t["asleep"]  = sensorSleeping.load(std::memory_order_acquire) ? 1 : 0;
+            t["frameMs"] = lf ? (int32_t)(millis() - lf) : -1;
+            t["streak"]  = tofHealStreakPub.load(std::memory_order_acquire);
+            t["heals"]   = tofSelfHealCount.load(std::memory_order_relaxed);
+            t["reinits"] = tofReinitCount.load(std::memory_order_relaxed);
+            t["stall"]   = sensorMaxStallMs.load(std::memory_order_relaxed);
+            t["now"]     = (uint32_t)time(nullptr);
+        }
         JsonArray ring = doc.createNestedArray("ring");
         Preferences dp;
         dp.begin("diag", true);   // read-only
@@ -2112,6 +2211,27 @@ static void startFullServer() {
             o["maxAllocKB"]= e.maxAllocKB;
             o["slot"]      = e.bootSlot ? "ota_1" : "ota_0";
             o["ver"]       = ver;
+        }
+        {   // silent-episode records, newest first (TofFaultRow; size-mismatched = older format, skipped)
+            JsonArray tf = doc["tof"]["faults"].to<JsonArray>();
+            uint8_t th = dp.getUChar("tfhead", 0), tc = dp.getUChar("tfcount", 0);
+            for (int i = 0; i < tc && i < TOF_FAULT_RING; i++) {
+                int idx = (th - 1 - i + 2 * TOF_FAULT_RING) % TOF_FAULT_RING;
+                char key[8]; snprintf(key, sizeof(key), "tf%d", idx);
+                TofFaultRow r;
+                if (dp.getBytes(key, &r, sizeof(r)) != sizeof(r)) continue;
+                char ver[13]; memcpy(ver, r.version, 12); ver[12] = '\0';
+                JsonObject o = tf.add<JsonObject>();
+                o["t"] = r.epoch; o["up"] = r.uptimeSec; o["silent"] = r.silentSec;
+                o["reinits"] = r.reinits; o["rec"] = r.recovered;
+                o["ack"] = r.probe.ack; o["lines"] = r.probe.lines;
+                o["model"] = r.probe.model; o["mtype"] = r.probe.modType;
+                o["fw"] = r.probe.fw; o["mode"] = r.probe.mode; o["intr"] = r.probe.intr;
+                o["rstat"] = r.probe.rstat; o["tio"] = r.probe.tio; o["regErrs"] = r.probe.regErrs;
+                o["drdyErr"] = r.probe.drdyErr; o["drdy"] = r.probe.drdy;
+                o["rs"] = r.rs; o["is"] = r.is; o["ss"] = r.ss;
+                o["i2c"] = r.i2cErrs; o["heals"] = r.heals; o["ver"] = ver;
+            }
         }
         dp.end();
         String out; serializeJson(doc, out);
@@ -2158,10 +2278,11 @@ static void startFullServer() {
         // (int64 esp_timer ms; restored rows are ≤ 0 = before this boot) and
         // "tres" the rows carried over the last reboot. They agree until
         // millis() wraps at 49.7 days; the trend never does.
-        put("{\"now\":%lu,\"tnow\":%lld,\"tres\":%lu,\"heals\":%lu,\"count\":%lu,\"dropped\":%lu,\"events\":[",
+        put("{\"now\":%lu,\"tnow\":%lld,\"tres\":%lu,\"heals\":%lu,\"reinits\":%lu,\"count\":%lu,\"dropped\":%lu,\"events\":[",
             (unsigned long)millis(), (long long)tofTrendNowMs(),
             (unsigned long)tofTrendRestored.load(std::memory_order_relaxed),
             (unsigned long)tofSelfHealCount.load(std::memory_order_relaxed),
+            (unsigned long)tofReinitCount.load(std::memory_order_relaxed),
             (unsigned long)cnt,
             (unsigned long)tofTgtEvtDropped.load(std::memory_order_relaxed));
         uint32_t n = min(cnt, (uint32_t)TOF_EVT_RING);
@@ -3188,6 +3309,25 @@ static void handleWifiCommand(const char* key, const char* val) {
     // Kicks the config-cycle cure in loop() (flip ROI/timing → dwell → flip
     // back). Guarded like the on-device RE-LOCK button: ignored while asleep or
     // while a cycle is already running.
+    // ── TOF health probe (web TOF HEALTH → PROBE) ────────────────────────────
+    // Read-only on a ranging or sleeping sensor; an awake sensor silent > 3 s
+    // also gets a stop/start so the reply carries those return codes. A bus
+    // held past 500 ms is itself the finding ("busy").
+    } else if (strcmp(key, "tofProbe") == 0) {
+        const bool asleep = sensorSleeping.load(std::memory_order_acquire);
+        const uint32_t lf = tofLastRealFrameMs.load(std::memory_order_acquire);
+        const bool silent = !asleep && (!lf || millis() - lf > 3000);
+        bool got = xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(500));
+        if (got) {
+            tofProbeRun(silent);
+            xSemaphoreGive(i2cMutex);
+            if (silent) {                       // a restart is a re-reference, like a heal
+                sensorEmaReset.store(true, std::memory_order_release);
+                armTofRelock();
+            }
+        }
+        wifiPushTofProbe(got ? 1 : 0);
+
     } else if (strcmp(key, "tofRelock") == 0) {
         if (!sensorSleeping && tofRelockPhase == TOF_RELOCK_IDLE) {
             tofRelockDueMs = millis();          // fire on the next loop() pass
@@ -4312,6 +4452,34 @@ void wifiPushTofZero(int ok, float offMm, float dMm, const char* msg) {
     o["d"]   = roundf(dMm   * 100.0f) / 100.0f;
     o["home"]= tofZeroHomeT.load(std::memory_order_relaxed) / 10.0f;   // 0 = unset
     o["msg"] = msg;
+    String out; serializeJson(doc, out);
+    wsServer.textAll(out);
+}
+
+// TOF health probe result (see tofProbeRun). ok = 0 → the I²C mutex could not
+// be had in 500 ms and the chip fields are absent.
+void wifiPushTofProbe(int ok) {
+    if (wsServer.count() == 0) return;
+    JsonDocument doc;
+    JsonObject o = doc["tofProbe"].to<JsonObject>();
+    const uint32_t lf = tofLastRealFrameMs.load(std::memory_order_acquire);
+    o["ok"]      = ok;
+    o["asleep"]  = sensorSleeping.load(std::memory_order_acquire) ? 1 : 0;
+    o["frameMs"] = lf ? (int32_t)(millis() - lf) : -1;          // since the last frame; -1 = none this boot
+    o["hbMs"]    = (int32_t)(millis() - sensorHeartbeatMs.load(std::memory_order_acquire));
+    o["streak"]  = tofHealStreakPub.load(std::memory_order_acquire);
+    o["heals"]   = tofSelfHealCount.load(std::memory_order_relaxed);
+    o["reinits"] = tofReinitCount.load(std::memory_order_relaxed);
+    o["i2c"]     = i2cErrCount.load(std::memory_order_relaxed);
+    o["stall"]   = sensorMaxStallMs.load(std::memory_order_relaxed);
+    if (ok) {
+        const TofProbe& p = g_tofProbe;
+        o["ack"] = p.ack;     o["lines"] = p.lines; o["model"] = p.model; o["mtype"] = p.modType;
+        o["fw"]  = p.fw;      o["mode"]  = p.mode;  o["intr"]  = p.intr;  o["rstat"] = p.rstat;
+        o["tio"] = p.tio;     o["regErrs"] = p.regErrs;
+        o["drdyErr"] = p.drdyErr; o["drdy"] = p.drdy;
+        o["stopErr"] = p.stopErr; o["startErr"] = p.startErr;
+    }
     String out; serializeJson(doc, out);
     wsServer.textAll(out);
 }

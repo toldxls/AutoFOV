@@ -315,6 +315,19 @@ public:
   VL53L4CX_Error setTuningParm(VL53L4CX_TuningParms key, int32_t value) {
     return VL53L4CX_set_tuning_parm(Dev, key, value);
   }
+  // Chip-level software reset (the driver ships the register but no wrapper).
+  // XSHUT is not wired (-1 below), so this is the ONLY way firmware can reset
+  // the VL53L4CX itself — an ESP restart leaves the chip powered and in
+  // whatever state it was in. Follow with InitSensor() (boot poll + DataInit).
+  VL53L4CX_Error softReset() {
+    VL53L4CX_Error st = VL53L4CX_WrByte(Dev, VL53L4CX_SOFT_RESET, 0x00);
+    delay(2);                                  // ≥ SOFTWARE_RESET_DURATION_US (100 µs)
+    VL53L4CX_Error st2 = VL53L4CX_WrByte(Dev, VL53L4CX_SOFT_RESET, 0x01);
+    delay(5);                                  // firmware boot (≥ 1.2 ms)
+    return st != VL53L4CX_ERROR_NONE ? st : st2;
+  }
+  // Raw register read for the health probe (tofProbeRun).
+  VL53L4CX_Error rdReg(uint16_t idx, uint8_t* v) { return VL53L4CX_RdByte(Dev, idx, v); }
 };
 VL53L4CX_Tunable sensor(&Wire, -1);
 Adafruit_ILI9341 tft = Adafruit_ILI9341(TFT_CS, TFT_DC, TFT_RST);
@@ -1521,6 +1534,63 @@ std::atomic<uint32_t> tofSelfHealCount{0};
 // by ~mm; without the cure the UI would claim LOCKED (HOT) on a fresh state
 // while the session-zero offset still pointed at the old level.
 std::atomic<bool> tofHealRelockReq{false};
+// Heal escalation (11/26/26): a chip that stays silent through plain stop/start
+// heals gets a full re-init — chip soft reset + InitSensor + config — on Core 1
+// (loopTask has the stack DataInit needs; sensorTask only raises the request).
+// Before this a wedged chip survived every recovery short of pulling power:
+// self-heal, sleep/wake and an ESP restart all leave the chip un-reset.
+std::atomic<bool>     tofReinitReq{false};
+std::atomic<uint32_t> tofReinitCount{0};
+
+// ── TOF health probe + persisted fault record (11/26/26) ────────────────────
+// 11/26/26: the sensor sat silent through sleep/wake and a reflash, and the
+// only evidence (heal count, I²C errors) lived in RAM — the reboot that fixed
+// it erased it. Two pieces:
+//  * tofProbeRun() asks the chip itself: bus line levels, address ACK, ID and
+//    firmware-status registers, the driver's data-ready call. Web PROBE button
+//    (command "tofProbe" → {"tofProbe":{…}}) runs it on demand.
+//  * A silent episode that reaches the full re-init (≥ 30 s without a frame)
+//    files ONE TofFaultRow in NVS "diag" (tf0..tf3) holding the probe taken
+//    BEFORE the reset touched the chip plus the re-init's return codes; the
+//    row is rewritten when frames return (recovered = 1) and every 10 min
+//    while they don't. A row still at recovered = 0 after a reboot is the
+//    "nothing short of a reboot fixed it" case, now with the chip's state.
+struct TofProbe {
+  uint8_t ack;        // Wire.endTransmission() at 0x29: 0 ACK, 2 NACK, 5 timeout
+  uint8_t lines;      // idle bus levels: bit0 SDA, bit1 SCL (3 = both high)
+  uint8_t model, modType;   // IDENTIFICATION__MODEL_ID / MODULE_TYPE
+  uint8_t fw;         // FIRMWARE__SYSTEM_STATUS (bit0 = booted)
+  uint8_t mode;       // SYSTEM__MODE_START (0 = stopped)
+  uint8_t intr;       // RESULT__INTERRUPT_STATUS
+  uint8_t rstat;      // RESULT__RANGE_STATUS
+  uint8_t tio;        // GPIO__TIO_HV_STATUS (the data-ready line)
+  uint8_t regErrs;    // how many of the 7 register reads failed
+  int8_t  drdyErr;    // VL53L4CX_GetMeasurementDataReady return
+  uint8_t drdy;       //   … and its answer
+  int8_t  stopErr, startErr;   // stop/start attempt; 127 = not attempted
+};
+struct TofFaultRow {
+  uint32_t epoch;      // time() at detection (small = clock never set)
+  uint32_t uptimeSec;  // uptime at detection
+  uint16_t silentSec;  // silence so far, as of the last write
+  uint8_t  reinits;    // full re-inits spent on this episode
+  uint8_t  recovered;  // 1 = frames came back; 0 = still silent at the last write
+  TofProbe probe;      // chip state before the first re-init
+  int8_t   rs, is, ss; // first re-init: soft-reset / InitSensor / Start codes
+  uint8_t  _pad;
+  uint16_t i2cErrs, heals;
+  char     version[12];
+};
+#define TOF_FAULT_RING 4
+TofProbe    g_tofProbe;                    // last probe (Core 1, under i2cMutex)
+TofFaultRow g_tofFault;                    // the open episode's row (Core 1)
+bool        tofFaultOpen     = false;
+uint8_t     g_tofFaultSlot   = 0;
+uint8_t     tofFaultsThisBoot = 0;         // flash-wear cap for a flapping sensor
+uint32_t    tofFaultStartMs  = 0, tofFaultSavedMs = 0;
+int8_t      g_tofReinitRs = 0, g_tofReinitIs = 0, g_tofReinitSs = 0;
+std::atomic<uint8_t>  tofHealStreakPub{0};     // sensorTask's healStreak, for Core 1
+std::atomic<uint32_t> tofLastRealFrameMs{0};   // millis() of the last frame actually read (0 = none yet)
 // V12.5: worst sensorTask heartbeat stall observed this session (ms). Recorded
 // but NOT acted on — see the F3 note in loop(). Surfaced in /diag to diagnose
 // the intermittent real-hardware I²C stall without rebooting.
@@ -4790,6 +4860,63 @@ void applyHighReflConfig() { applyReflConfig(highReflMode); }
 // called from the cure cycle itself (that would loop). (The TFT hi-refl toggle
 // that used to count as a manual cure was removed 8/22/26; the web `highRefl`
 // command still exists for bench use and does not touch tofHot.)
+// Full chip re-init — the boot sequence plus a chip soft reset in front. Call
+// with i2cMutex held, from Core 1 only. Leaves the sensor ranging in the
+// user's mode; the caller resets the EMA and arms the relock (the chip really
+// did cold-start).
+bool tofFullReinit() {
+  VL53L4CX_Error rs = sensor.softReset();
+  VL53L4CX_Error is = sensor.InitSensor(0x52);
+  sensor.setTuningParm(VL53L4CX_TUNINGPARM_HIST_MERGE, 0);   // see setup()
+  applyHighReflConfig();
+  VL53L4CX_Error ss = sensor.VL53L4CX_StartMeasurement();
+  Serial.printf("[TOF] full re-init: reset %d, init %d, start %d\n", (int)rs, (int)is, (int)ss);
+  g_tofReinitRs = (int8_t)rs; g_tofReinitIs = (int8_t)is; g_tofReinitSs = (int8_t)ss;
+  return is == VL53L4CX_ERROR_NONE && ss == VL53L4CX_ERROR_NONE;
+}
+
+// Chip-level health probe → g_tofProbe. i2cMutex held, Core 1. Read-only
+// unless tryRestart (callers pass it only for an awake, silent sensor — a
+// stop/start re-references a healthy one).
+void tofProbeRun(bool tryRestart) {
+  TofProbe p; memset(&p, 0, sizeof p);
+  p.lines = (gpio_get_level((gpio_num_t)SDA) ? 1 : 0) | (gpio_get_level((gpio_num_t)SCL) ? 2 : 0);
+  Wire.beginTransmission(0x29);
+  p.ack = Wire.endTransmission();
+  const uint16_t regs[7] = { VL53L4CX_IDENTIFICATION__MODEL_ID, VL53L4CX_IDENTIFICATION__MODULE_TYPE,
+                             VL53L4CX_FIRMWARE__SYSTEM_STATUS,  VL53L4CX_SYSTEM__MODE_START,
+                             VL53L4CX_RESULT__INTERRUPT_STATUS, VL53L4CX_RESULT__RANGE_STATUS,
+                             VL53L4CX_GPIO__TIO_HV_STATUS };
+  uint8_t* dst[7] = { &p.model, &p.modType, &p.fw, &p.mode, &p.intr, &p.rstat, &p.tio };
+  for (int i = 0; i < 7; i++)
+    if (sensor.rdReg(regs[i], dst[i]) != VL53L4CX_ERROR_NONE) p.regErrs++;
+  p.drdyErr = (int8_t)sensor.VL53L4CX_GetMeasurementDataReady(&p.drdy);
+  p.stopErr = p.startErr = 127;
+  if (tryRestart) {
+    p.stopErr  = (int8_t)sensor.VL53L4CX_StopMeasurement();
+    p.startErr = (int8_t)sensor.VL53L4CX_StartMeasurement();
+  }
+  g_tofProbe = p;
+}
+
+// Persist g_tofFault (Core 1, loop() only — NVS). isNew claims the next ring
+// slot; later calls rewrite the same slot as the episode develops.
+void tofFaultWrite(bool isNew) {
+  Preferences dp;
+  if (!dp.begin("diag", false)) return;
+  if (isNew) {
+    uint8_t head  = dp.getUChar("tfhead", 0);
+    uint8_t count = dp.getUChar("tfcount", 0);
+    g_tofFaultSlot = head % TOF_FAULT_RING;
+    dp.putUChar("tfhead", (head + 1) % TOF_FAULT_RING);
+    dp.putUChar("tfcount", min<uint8_t>(TOF_FAULT_RING, count + 1));
+  }
+  char key[8]; snprintf(key, sizeof key, "tf%u", (unsigned)g_tofFaultSlot);
+  dp.putBytes(key, &g_tofFault, sizeof g_tofFault);
+  dp.end();
+  tofFaultSavedMs = millis();
+}
+
 void armTofRelock() {
   tofHot          = false;                        // biased until a cure cycle runs
   tofTrendCold.store(true, std::memory_order_release);
@@ -4810,6 +4937,7 @@ void sensorTask(void *pvParameters) {
   // the readout settles to the average return instead of strobing between the
   // two modes. High-refl mode updates ~4× faster → τ≈0.2 s, still calm.
   const float SIGNAL_EMA_ALPHA = 0.05;
+  uint8_t healStreak = 0;     // consecutive silence heals with no frame in between
 
   for (;;) {
     // V12.5 (F3): liveness heartbeat, stamped at the TOP of every iteration
@@ -4866,6 +4994,11 @@ void sensorTask(void *pvParameters) {
           continue;
         }
         tofLastFrameMs = millis();
+        tofLastRealFrameMs.store(tofLastFrameMs ? tofLastFrameMs : 1, std::memory_order_release);
+        if (healStreak) {                    // frames flow — the last heal worked
+          healStreak = 0;
+          tofHealStreakPub.store(0, std::memory_order_release);
+        }
 
         float maxCps = 0.0;
         uint8_t bestStatus = 255;
@@ -5107,8 +5240,18 @@ void sensorTask(void *pvParameters) {
         // frames flow again; counted so /tofdbg shows it happened.
         uint32_t nowMs = millis();
         if ((uint32_t)(nowMs - tofLastFrameMs) > 10000UL) {
-          sensor.VL53L4CX_StopMeasurement();
-          sensor.VL53L4CX_StartMeasurement();
+          // Two plain restarts get their chance (the 8/16/26 freeze answered
+          // one); a chip still silent at 30 s is wedged deeper than
+          // stop/start reaches — hand Core 1 a full re-init instead, and keep
+          // asking every 10 s while the silence lasts.
+          if (healStreak < 255) healStreak++;
+          tofHealStreakPub.store(healStreak, std::memory_order_release);
+          if (healStreak >= 3) {
+            tofReinitReq.store(true, std::memory_order_release);
+          } else {
+            sensor.VL53L4CX_StopMeasurement();
+            sensor.VL53L4CX_StartMeasurement();
+          }
           tofSelfHealCount.fetch_add(1, std::memory_order_relaxed);
           // A restart is a re-reference: reset the EMA (stale scene must not
           // blend into the fresh state) and arm the relock cure on Core 1 —
@@ -5116,7 +5259,8 @@ void sensorTask(void *pvParameters) {
           sensorEmaReset.store(true, std::memory_order_release);
           tofHealRelockReq.store(true, std::memory_order_release);
           tofLastFrameMs = nowMs;            // next attempt in 10 s, not 10 ms
-          Serial.println("[TOF] data-silence self-heal: measurement restarted");
+          Serial.printf("[TOF] data-silence self-heal #%u: %s\n", (unsigned)healStreak,
+                        healStreak >= 3 ? "full re-init requested" : "measurement restarted");
         }
         xSemaphoreGive(i2cMutex); 
       }
@@ -6893,6 +7037,61 @@ void loop() {
       vibAutoOff.store(false, std::memory_order_release);  // vibTask re-powers the IMU
       sensorsAutoOff = false;
       Serial.println("[idle] activity resumed — accelerometer back on");
+    }
+  }
+
+  // ── TOF heal escalation: full chip re-init (see tofReinitReq decl) ──
+  // Outside the CAL_SAMPLING guard above: a silent sensor has nothing to
+  // sample. Runs before the heal→relock hop can matter — it restores the
+  // user's config itself, so a pending dwell is simply cancelled by the arm.
+  if (tofReinitReq.load(std::memory_order_acquire)) {
+    if (sensorSleeping.load(std::memory_order_acquire)) {
+      tofReinitReq.store(false, std::memory_order_release);   // slept meanwhile; wake restarts
+    } else if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+      const bool first = !tofFaultOpen;
+      if (first) tofProbeRun(false);       // the chip's state BEFORE the reset touches it
+      tofFullReinit();
+      xSemaphoreGive(i2cMutex);
+      tofReinitCount.fetch_add(1, std::memory_order_relaxed);
+      tofReinitReq.store(false, std::memory_order_release);
+      tofHealRelockReq.store(false, std::memory_order_release);
+      sensorEmaReset.store(true, std::memory_order_release);
+      armTofRelock();
+      // Fault record (see the TofFaultRow block). Capped per boot so a sensor
+      // that flaps all day costs a handful of flash writes, not thousands.
+      if (first && tofFaultsThisBoot < 6) {
+        tofFaultsThisBoot++;
+        tofFaultOpen    = true;
+        tofFaultStartMs = tofLastRealFrameMs.load(std::memory_order_acquire);   // 0 = silent since boot
+        memset(&g_tofFault, 0, sizeof g_tofFault);
+        g_tofFault.epoch     = (uint32_t)time(nullptr);
+        g_tofFault.uptimeSec = millis() / 1000;
+        g_tofFault.silentSec = (uint16_t)min<uint32_t>(65535, (millis() - tofFaultStartMs) / 1000);
+        g_tofFault.reinits   = 1;
+        g_tofFault.probe     = g_tofProbe;
+        g_tofFault.rs = g_tofReinitRs; g_tofFault.is = g_tofReinitIs; g_tofFault.ss = g_tofReinitSs;
+        g_tofFault.i2cErrs = (uint16_t)min<uint32_t>(65535, i2cErrCount.load(std::memory_order_relaxed));
+        g_tofFault.heals   = (uint16_t)min<uint32_t>(65535, tofSelfHealCount.load(std::memory_order_relaxed));
+        strncpy(g_tofFault.version, BUILD_VERSION, sizeof(g_tofFault.version) - 1);
+        tofFaultWrite(true);
+      } else if (tofFaultOpen && g_tofFault.reinits < 255) {
+        g_tofFault.reinits++;
+      }
+    }
+    // mutex busy → retry next pass
+  }
+  // Close (frames are back) or refresh (still silent, every 10 min) the open row.
+  if (tofFaultOpen) {
+    const bool back = tofHealStreakPub.load(std::memory_order_acquire) == 0;
+    if (back || millis() - tofFaultSavedMs >= 600000UL) {
+      g_tofFault.silentSec = (uint16_t)min<uint32_t>(65535, (millis() - tofFaultStartMs) / 1000);
+      g_tofFault.recovered = back ? 1 : 0;
+      tofFaultWrite(false);
+      if (back) {
+        tofFaultOpen = false;
+        Serial.printf("[TOF] silent episode over: %u s, %u re-init(s)\n",
+                      (unsigned)g_tofFault.silentSec, (unsigned)g_tofFault.reinits);
+      }
     }
   }
 

@@ -24,6 +24,20 @@ here never bump the version.
   day (plus one 18-drop burst on 9/19, 17:41–17:45), reconnects in ~2 s, nothing
   lost, device healthy. Only Chrome's DevTools console can say why; reopen only
   if the rate climbs.
+- **Socket drop BURSTS (reopened 11/26/26).** 9 instant 1006s in a minute on
+  11/15, 8 in four minutes on 11/26, each reconnect dying seconds later; device
+  counted plain disconnects (0 stall closes, 0 wifi drops). Not the library's
+  queue-full path (it discards, never closes) and not the 18 s ACK timeout.
+  The device now files why each socket ended (`/diag` `wsEnds`: lwIP err −14
+  peer reset / −13 local abort, ACK timeout, browser close code) — SOCKET →
+  COPY prints them as `device end:` lines. **Next:** read them after a burst.
+- **TOF wedged until reboot (11/26/26), trigger unknown.** Chip powered but
+  silent through self-heals, sleep/wake and an OTA restart — none of which
+  reset the chip (XSHUT is not wired). Added: full re-init with a chip soft
+  reset after 30 s of silence, a persisted silent-episode record (NVS `diag`
+  `tf*`, with the chip's registers before the reset) and a live PROBE, both on
+  the web TOF HEALTH screen. **Unproven:** that the soft reset revives a chip in
+  that state — a record ending `NOT recovered` means wire XSHUT to a GPIO.
 - **sensorTask heartbeat stalls > 6 s** (I²C stall that self-recovers). The
   self-heal reboot is disabled for this reason (`loop()` F3 block); only the
   worst stall is recorded in `/diag`. Root cause unknown.
