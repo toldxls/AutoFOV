@@ -1,6 +1,6 @@
 {
   "name": "AutoFOV V12",
-  "version": "12.7.76",
+  "version": "12.7.77",
   "builds": [
     {
       "chipFamily": "ESP32-S3",
