@@ -1771,6 +1771,28 @@ const float MEASURED_DRIFT_SEC = 30.0f;  // projected-total drift that auto-appl
 // reflects reality regardless of where start/stop was issued.
 bool mjkzzStackActive = false;
 
+// STOP goes out as a short burst (12/24/26). The rail takes each IR command
+// once and can't acknowledge it, and a single STOP sent at 3 images was missed
+// — the stack ran on. irSendStop() sends the first frame at once; loop() sends
+// the rest, IR_STOP_BURST_GAP_MS apart, so nothing blocks for the whole burst.
+// A START cancels whatever is left. All Core 1 (touch, wifiLoop dispatcher,
+// loop()), so plain variables.
+const uint8_t  IR_STOP_BURST        = 5;     // frames per STOP, the first included
+const uint32_t IR_STOP_BURST_GAP_MS = 400;   // 5 frames span 1.6 s
+uint8_t  irStopBurstLeft   = 0;
+uint32_t irStopBurstNextMs = 0;
+void irSendStop() {
+  irLed.sendNEC(IR_MJKZZ_STOP);
+  mjkzzStackActive  = false;
+  irStopBurstLeft   = IR_STOP_BURST - 1;
+  irStopBurstNextMs = millis() + IR_STOP_BURST_GAP_MS;
+}
+void irSendStart() {
+  irStopBurstLeft = 0;                       // don't let a late STOP frame follow the START
+  irLed.sendNEC(IR_MJKZZ_START);
+  mjkzzStackActive = true;                   // web buttons sync via telemetry
+}
+
 // V12.3: name of the calibration shown on the CAL_SUCCESS screen. Set by a
 // named import (POST /calib → calApply); cleared right before a device/web
 // point-calibration finalizes so those show a generic "CALIB SUCCESS".
@@ -3181,9 +3203,9 @@ void handleBrightnessSettingsTouch(TS_Point p, int adj) {
 // green flash — IR is invisible, so the flash is the only press feedback.
 static void irFlashSend(int idx) {
   irButtons[idx]->draw(tft, nullptr, COLOR_GREENYELLOW, TFT_BLACK);
-  irLed.sendNEC(irCodes[idx]);
-  if      (idx == 0) mjkzzStackActive = true;    // START → web buttons sync via telemetry
-  else if (idx == 1) mjkzzStackActive = false;   // STOP
+  if      (idx == 0) irSendStart();
+  else if (idx == 1) irSendStop();               // a burst — loop() sends the rest
+  else               irLed.sendNEC(irCodes[idx]);
   delay(120);
   irButtons[idx]->draw(tft);
 }
@@ -7298,6 +7320,13 @@ void loop() {
         }
       }
     }
+  }
+
+  // Rest of a STOP burst (see irSendStop).
+  if (irStopBurstLeft && (int32_t)(millis() - irStopBurstNextMs) >= 0) {
+    irLed.sendNEC(IR_MJKZZ_STOP);
+    irStopBurstLeft--;
+    irStopBurstNextMs = millis() + IR_STOP_BURST_GAP_MS;
   }
 
   static unsigned long lowStartTime = 0;

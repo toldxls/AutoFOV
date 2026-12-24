@@ -122,9 +122,12 @@
             font-size: 10px;  font-weight: bold;
             color: var(--accent-green);
             pointer-events: none;
+            transition: opacity 600ms ease-out;
         }
-        /* Stack over — the final total stays up, greyed, until the next one starts. */
+        /* Stack over — the final total stays up, greyed, for SHOT_COUNT_HOLD_MS,
+           then fades out (.gone). */
         #shot-count.done { color: var(--text-disabled); }
+        #shot-count.gone { opacity: 0; }
 
         /* patched3: physical-LED mirror on the bezel.
            Mimics the active-low TRIGGER_LED wired to pin A3.
@@ -188,9 +191,9 @@
             width: 240px;
             height: 320px;
             /* Centre the 240 px layout box in the bezel. The bezel shrinks to
-               fit its widest child, and since the STOP button was added that is
-               the control row, not this — without the auto margins the screen
-               sat left of the controls on desktop (12/24/26). */
+               fit its widest child; if that is ever the control row and not
+               this (v12.7.74's third button), the auto margins keep the screen
+               centred over the controls on desktop. */
             margin: 0 auto;
             background-color: var(--display-bg);
             position: relative;
@@ -2453,9 +2456,6 @@
                      onclick="toggleStackStart()" title="MJKZZ stack — start/stop">
                     <span id="btn-stack-start-label">&#9654; STACK</span>
                 </div>
-                <div id="btn-stack-stop" class="gfx-btn btn-danger"
-                     style="width: 70px; height: 32px; font-size: 12px; letter-spacing: 0.6px;"
-                     onclick="stopStack()" title="MJKZZ stop — always sends the stop code">&#9632; STOP</div>
                 <div id="btn-capture" class="gfx-btn"
                      style="width: 110px; height: 32px; font-size: 12px;
                             letter-spacing: 0.6px; background-color: #A800F8;"
@@ -9048,8 +9048,8 @@
     let stackStopRetries = 0;          // automatic re-sends for this stop
     const STACK_STOP_MAX_RETRIES = 5;
     function stackRunning() { return stackStartActive || stackShotsLive; }
-    // STOP — the red button beside STACK, the IR CONTROL screen's STOP, and
-    // STACK itself while a stack is running. Always sends the stop code.
+    // STOP — STACK itself while a stack is running, and the IR CONTROL screen's
+    // STOP. The device sends the stop code as a burst of five over 1.6 s.
     function stopStack() {
         stackStartActive = false;
         stackStopSent    = stackShotsLive;   // nothing to wait out if no shots were arriving
@@ -9065,14 +9065,14 @@
         sendCommand('ir', 'start');
         applyStackStartState();
     }
-    // The rail gets each IR command once and has no way to say it heard it.
-    // The shot counter is the only feedback: a new shot arriving after a STOP
-    // means the rail missed it (12/24/26 — a STOP at 3 images was ignored), so
-    // send it again. A shot within half a second of the tap was already on its
-    // way and doesn't count. Called from applyShotCount on each new shot.
+    // The rail has no way to say it heard a command, so the shot counter is the
+    // only feedback: a new shot arriving after the device's STOP burst has
+    // finished means the rail missed all of it (12/24/26 — a single STOP at 3
+    // images was ignored), so ask for another burst. Shots during the burst
+    // don't count. Called from applyShotCount on each new shot.
     function stackStopRetry() {
         if (!stackStopSent || stackStopRetries >= STACK_STOP_MAX_RETRIES) return;
-        if (Date.now() - stackStopAtMs < 500) return;
+        if (Date.now() - stackStopAtMs < 2000) return;
         stackStopRetries++;
         stackStopAtMs = Date.now();
         sendCommand('ir', 'stop');
@@ -10050,8 +10050,11 @@
 
     // Shot counter under the sphere on MAIN. `sp` rides every fast frame: the
     // number of shots in the running sequence, or 0 when nothing is running.
-    // Once a sequence ends we leave its last count on screen, greyed, so the
-    // total is still readable — the next sequence's first shot replaces it.
+    // Once a sequence ends its last count stays on screen, greyed, for
+    // SHOT_COUNT_HOLD_MS so the total can be read, then fades out. A new
+    // sequence's first shot replaces it at once.
+    const SHOT_COUNT_HOLD_MS = 30000;
+    let shotCountHideTimer = null;
     function applyShotCount(n) {
         n = n | 0;
         if (n === applyShotCount._last) return;
@@ -10059,11 +10062,16 @@
         applyShotCount._last = n;
         const el = document.getElementById('shot-count');
         if (!el) return;
+        if (shotCountHideTimer) { clearTimeout(shotCountHideTimer); shotCountHideTimer = null; }
         if (n > 0) {
             el.textContent = n;
-            el.classList.remove('done');
+            el.classList.remove('done', 'gone');
         } else {
             el.classList.add('done');
+            shotCountHideTimer = setTimeout(() => {
+                shotCountHideTimer = null;
+                el.classList.add('gone');
+            }, SHOT_COUNT_HOLD_MS);
         }
         // Shots arriving (or stopped) changes what the STACK button does.
         if ((n > 0) !== stackShotsLive) {

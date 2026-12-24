@@ -3787,8 +3787,8 @@ static void handleWifiCommand(const char* key, const char* val) {
     //    val = button name; fires the matching NEC code over the IR LED.
     //    Runs on Core 1 via wifiLoop(), so the blocking sendNEC() is safe here.
     } else if (strcmp(key, "ir") == 0) {
-        if      (strcmp(val, "start")   == 0) { irLed.sendNEC(IR_MJKZZ_START); mjkzzStackActive = true; }
-        else if (strcmp(val, "stop")    == 0) { irLed.sendNEC(IR_MJKZZ_STOP);  mjkzzStackActive = false; }
+        if      (strcmp(val, "start")   == 0) irSendStart();
+        else if (strcmp(val, "stop")    == 0) irSendStop();    // a 5-frame burst; loop() sends the rest
         else if (strcmp(val, "up")      == 0) irLed.sendNEC(IR_MJKZZ_UP);
         else if (strcmp(val, "down")    == 0) irLed.sendNEC(IR_MJKZZ_DOWN);
         else if (strcmp(val, "capture") == 0) irLed.sendNEC(IR_MJKZZ_CAPTURE);
