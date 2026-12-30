@@ -1,0 +1,176 @@
+AutoFOV all-in-one board, revision 2.0-S: manufacturing files
+
+This board has not been built yet. The files are complete and consistent with
+each other. Four rounds of independent review (electrical; mechanical and
+connectors) have been through the design, the last on revision 1.9-S, and
+neither of that pair found anything that would stop it working. Their
+findings are taken in. What changed in answer to them has been checked by
+KiCad's rules but not reviewed again, and two circuits are worked out on paper
+only and need trying on the first board: the software reset, and the gentler
+switch-on for the power button. Nothing has been built.
+
+Revision 2.0-S then turned the screen half a turn on the board, so that with
+the picture the right way up every socket is on the user's left, and moved the
+Feather, the motor driver, the motor socket and the infrared receiver to suit.
+The circuit is the same; the layout of the upper two thirds of the board is
+new, and so is all the routing.
+
+What is here
+  carrier_gerbers.zip   4 copper layers (front, inner 1 ground, inner 2 3.3 V, back),
+                        solder mask, silkscreen, paste, outline and drill files
+  bom.csv               parts list for JLCPCB assembly
+  placement.csv         where each fitted part goes and how far it is turned
+  drc_report.txt        KiCad's design-rule report for this exact board
+  ../carrier_1to1.pdf   the board at full size, for a paper fit against the screen
+
+The board house would fit 95 parts of 44 kinds.
+
+Before ordering
+  * Order as a 4-layer board, 1.6 mm, with the inner layers in the order above, and
+    ask for 1 oz copper on the inner layers if it is offered: the motor driver
+    sheds its heat into the inner ground layer. If choosing it switches the
+    assembly from Economic to Standard, leave it at the standard copper.
+  * The one through-hole part the board house would fit is the power button
+    (SW1). That is their through-hole service, which costs a little more than
+    surface-mount alone.
+  * The Feather's two socket strips (J10, J11) are NOT fitted: they are low ones,
+    5 mm high, bought separately and soldered by hand (Adafruit's 'short Feather
+    headers', a 12 and a 16 position strip, are the pair). The board house stocks
+    5 mm strips only up to ten positions, and two will not stand end to end.
+  * Every part was chosen from those the board house allows on its Economic
+    assembly service, which needs no rails on the board's edges. Economic is the
+    only way this board can be assembled as it is: Standard wants rails and a
+    board at least 70 mm wide, and at 62.5 mm the rails would have to go on the
+    left and right edges, where the jacks, the power button and the LEDs stand
+    at or past the edge. Any option that switches the form to Standard is one
+    to leave out.
+  * Put this in the order's remark, because the board house publishes no rule
+    about it: 'Single boards, no rails. J8 and J22 overhang the left edge by
+    1.85 mm; SW1 overhangs the right edge by 1.0 mm, its plunger by 3.5 mm.
+    D24, D25, D26: cathode mark toward the upper pad, lens toward the board
+    edge.' If they offer to add tooling holes, let them choose the places.
+  * Choose 'plugged' vias if it can be had on Economic. About thirty vias stand
+    a quarter of a millimetre from a pad of their own net, close enough that
+    a plain tented via may be left open beside the solder.
+  * Check every turned part in the order form's preview against its pin-1 mark.
+  * The LED (D21), the three side LEDs and the diodes are matched to the board house's drawings
+    by which end it names the cathode. The 100 uF capacitor (C35) is matched by
+    pad number: its positive end is pad 1, the left-hand pad on this board, and
+    the plus mark in the preview should be at that end.
+  * The three side LEDs (D24, D25, D26) must face outward: in the preview their
+    bodies hang toward the right-hand edge, pads behind them, and each one's
+    cathode mark is at its upper end. Their maker's datasheet shows the cathode
+    at one end in its outline drawing and at the other in its tape drawing; this
+    board follows the tape drawing and the board house's own library, which agree.
+    The fourth review read the maker's tape drawing closely and puts it at about
+    nine in ten that the board is right. If they do turn out reversed they stay
+    dark and nothing is harmed; each can be unsoldered, turned over on to its
+    other face and put back, which swaps its ends and leaves the lens facing out.
+  * When the boards arrive, look at the USB-C power socket (J20): its four shell
+    legs are shorter than the board is thick and get no solder paste, so they
+    may be unsoldered. Solder them by hand from the FRONT only, and leave the
+    back flat there: one of them is over a connector on the screen's back. They
+    are what takes the strain of the cable.
+  * Stock on 30 December 2026, from the board house's catalogue: the infrared
+    receiver 771, the power button 2,195. Everything else was in the hundreds
+    or more.
+  * Print carrier_1to1.pdf at 100 % and lay it on the back of the real screen:
+    the two header rows and the four holes must line up.
+
+Putting it together, in this order
+  1. Measure the back of the real screen first. A socket pin's tail stands 1.6 mm
+     (2.0 mm at worst) into the 2.5 mm between the boards. Lay a straightedge
+     across the screen's back: the flat cable, and the long pale connector it
+     plugs into, must not stand more than about 1.5 mm proud where a pin is.
+  2. Solder the two low socket strips (J10, 12 positions; J11, 16) on the parts
+     side, square to the board: tack one pin, check, then the rest. Then snip
+     EVERY tail flush on the back. These must be flush, because they stand over
+     the screen's flat cable or over low parts on its back: J10 pin 1, J10 pin 2, J10 pin 3, J10 pin 4, J10 pin 5, J10 pin 6, J10 pin 7, J10 pin 8, J10 pin 9, J10 pin 10, J10 pin 11, J10 pin 12, J11 pin 2, J11 pin 3, J11 pin 4.
+     Better still, cut all the tails to about 1.5 mm before soldering, so that
+     nothing stands proud at all. Put a strip of Kapton tape over the screen's
+     flat cable AND over the small capacitor and regulator beside it (C3 and U1
+     on the screen's back): socket pin 3 of the long row, which is the Feather's
+     boot pin, stands right over that capacitor.
+     Cut the Feather's own pins to about 4 mm below its header plastic (they are
+     6 mm as sold), or it will not seat fully in sockets this low. Seated, its
+     underside is 7.5 mm above this board; the tallest thing beneath it is the
+     camera jack, 5 mm.
+     Before ordering, look at the screen you have: at the firmware's present
+     rotation the TOP of the picture should be at the end away from the display's
+     flat cable (the end with the 8-bit header row). The whole point of this
+     layout, sockets on the left with the picture upright, rests on that.
+  3. Solder the screen on last, on ordinary pin headers (2.5 mm of plastic between
+     the boards), with the pins' SHORT ends through the screen and their long ends
+     through this board; trim the long ends afterwards if you like (they stand
+     4.4 mm proud, and the case allows for that). The other way up, the long ends
+     stand beside the glass and foul the case's bezel.
+     Which way round the screen goes: its SPI row (the row with CLK, MOSI, CS
+     printed by it) goes in the row of holes at the TOP of this board, nearest
+     the title, and its microSD socket ends up where the back of this board
+     draws it. That is half a turn from where earlier revisions had it. The back
+     of this board has the screen's pin names printed beside that row. Turned end
+     for end the screen fits just as well and does not work.
+  4. The screen's three SPI solder jumpers (IM1, IM2, IM3) do not need closing:
+     this board holds those pins high through the header. Closing them does no harm.
+  5. The Feather goes in with its USB socket at the board's left edge. The pin
+     names printed at the ends of the rows (BAT and SDA on one, RST and TX on the
+     other) must match the Feather's own.
+
+Using it
+  * The motor cannot run until the two solder pads marked RUN (JP3) are bridged.
+    Leave them open while the motor firmware is being written and tested. After
+    that the firmware alone decides, and the motor is off until it says otherwise.
+  * The two jacks' collars stand 1.85 mm outside the left edge, to go through a case
+    wall. The motor socket is a shrouded JST XH, its mouth 0.65 mm inside the edge:
+    try the real motor cable's plug in it before trusting that it is the right family.
+  * The push button in the top right-hand corner is on/off: in is on. Out, it
+    cuts everything after the fuse; only the power-delivery chip stays alive.
+    Without the button fitted the board cannot be switched on. Its body stands
+    1 mm outside the right-hand edge and its flat plunger 3.5 mm outside when
+    off, 2 mm when on, and it has to be pushed to 1.5 mm to change over: a case
+    wall thicker than that needs a hollow for the finger (../case has one).
+    Check with a meter on the first board that pins 2 and 4 join when it is in.
+    The board stays on for about a third of a second after the button is let
+    out. Avoid switching off while the motor is drawing full current.
+  * The firmware can restart everything on the 3.3 V side by itself (the Feather,
+    the screen, the sensors, the driver's logic): it holds the sensor-reset line
+    high for three seconds and then drives it low. Worked out on paper only: on
+    the first board, put a scope on 3.3 V and see that it really falls to nothing.
+  * The limit switches stop the motor in hardware. Whichever switch lies in the
+    direction of travel, pressed, switches the driver off, whatever the firmware
+    is doing; the other direction stays free, to drive back off it. This is only
+    right if DIR high drives toward switch A: check that on the bench, with the RUN
+    link still open, before trusting it.
+  * The most the driver can give the motor is 1.35 A (1.9 A peak); the firmware
+    sets what it actually gets.
+  * JP4 and JP5 join the power-delivery chip to the I2C bus, so the firmware can
+    read what the charger offered. If the bus misbehaves with no charger plugged
+    in, cut them.
+  * Three LEDs shine out of the right-hand edge, top to bottom: white (lights with
+    every shutter pulse, by wire), blue (the Feather's D6 position, high = on)
+    and red (MI position, high = on).
+  * The screen's select pin is driven from the third pin of the Feather's long
+    row, through the solder link JP6. That is a real pin on the Unexpected Maker
+    Feathers only. For an Adafruit Feather, cut JP6 between pads 1 and 2 and
+    bridge 2 to 3, which ties the select to ground. The screen's reset pin is
+    not wired: it resets itself.
+  * Leave the screen's microSD slot empty; once the boards are joined it cannot
+    be reached anyway.
+  * Every connection is on the left edge. The infrared receiver (U2) is on it too
+    and looks out sideways, so a case needs a window, light pipe or lens there.
+    It sits between the QT plug and the motor plug, beside the Feather's USB end.
+    It is a 38 kHz part; the firmware should move the motor driver's chopping
+    frequency off 35 kHz so the motor cable does not deafen it.
+  * The sensors on the QT socket are reset by switching the socket's power off
+    (the Feather's D12 position, high = off; hold SDA and SCL low meanwhile and
+    wait 80 to 100 ms). No reset wire is needed.
+  * With an Adafruit Feather, unplug the charger from this board before plugging the
+    Feather's own USB socket into a computer. That Feather joins its USB socket
+    straight to the pin this board feeds 5 V into, so the board would push 5 V back
+    up the cable. The Unexpected Maker boards have a diode there and are not affected.
+  * The board asks the charger for 15 V. On a charger that cannot give 15 V the
+    motor supply may be 5 V or 9 V; the firmware has to read the motor supply and
+    refuse to run the motor below about 8 V.
+  * The camera jack's ring (the focus line) is not connected. Closing the solder
+    link JP2 beside the jack joins it to the shutter line, for a camera that wants
+    both closed together.

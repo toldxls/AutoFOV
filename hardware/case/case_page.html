@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>AutoFOV case</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin:0; height:100%; background:#14161a; color:#e8eaee; font:14px/1.45 system-ui, -apple-system, sans-serif; overflow:hidden; }
+  #c { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #bar { position:absolute; left:12px; top:12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  button { background:#1d2027; color:#e8eaee; border:1px solid #333845; border-radius:7px; padding:6px 11px; font:inherit; cursor:pointer; }
+  button.on { background:#2b3a5c; border-color:#48629a; }
+  label { background:#1d2027; border:1px solid #333845; border-radius:7px; padding:5px 11px; display:flex; gap:8px; align-items:center; }
+  #note { position:absolute; left:12px; bottom:12px; max-width:560px; background:rgba(20,22,26,.85); padding:8px 11px; border-radius:7px; color:#aab0bc; }
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="bar">
+  <button id="bBack" class="on">Back shell</button><button id="bBezel" class="on">Bezel</button><button id="bBoard" class="on">Board and screen</button>
+  <label>Pull apart <input id="apart" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <button id="vFront">Screen side</button><button id="vBack">Back</button><button id="vLeft">Sockets</button><button id="vRight">Button</button>
+  <button id="clip">Cut in half</button>
+</div>
+<div id="note">Drag to turn, scroll to zoom, right-drag to slide. The case as it would print, on the board it is built round.</div>
+<script>/*__THREE__*/</script>
+<script>
+const D = /*__DATA__*/;
+const $ = id => document.getElementById(id);
+const canvas = $("c");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, preserveDrawingBuffer:true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); renderer.setClearColor(0x14161a); renderer.localClippingEnabled = true;
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(32, 1, 1, 3000);
+camera.up.set(0, 0, -1);            // the screen side is "up" on the page
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const lamp = new THREE.DirectionalLight(0xffffff, 0.65); camera.add(lamp); lamp.position.set(-0.5, 0.7, 1); scene.add(camera);
+const fill = new THREE.DirectionalLight(0xffffff, 0.25); fill.position.set(1, -1, 0.6); scene.add(fill);
+const cut = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);          // hides everything at x > 0 when switched on
+const FINISH = [{ roughness:0.75, metalness:0 }, { roughness:0.25, metalness:0 }, { roughness:0.4, metalness:0.9 }];
+const groups = { back:new THREE.Group(), bezel:new THREE.Group(), board:new THREE.Group() };
+Object.values(groups).forEach(g => scene.add(g));
+D.pieces.forEach(p => {
+  const raw = atob(p.data), bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(bytes.buffer), 3)); geo.computeVertexNormals();
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial(Object.assign({ color:p.colour, side:THREE.DoubleSide, clippingPlanes:[] }, FINISH[p.finish])));
+  groups[p.group].add(m);
+});
+// The model's z runs from the screen (negative) to the back; show it with the screen up or down as the view asks.
+// It is used with the screen toward you and its sockets on your left, which puts the screen's SPI row
+// at the top: the views below are set up that way round.
+const view = { theta:Math.PI + 0.5, phi:Math.PI - 1.0, r:240, target:new THREE.Vector3(0, 0, (D.z[0] + D.z[1]) / 2) };
+function place() {
+  const { theta, phi, r, target } = view;
+  camera.position.set(target.x + r * Math.sin(phi) * Math.sin(theta), target.y - r * Math.sin(phi) * Math.cos(theta), target.z + r * Math.cos(phi));
+  camera.lookAt(target);
+}
+function resize() { const w = innerWidth, h = innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener("resize", resize);
+let drag = null;
+canvas.addEventListener("pointerdown", e => { drag = { x:e.clientX, y:e.clientY, pan:e.button === 2 || e.shiftKey }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointerup", () => drag = null);
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) {
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0), up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+    view.target.addScaledVector(right, -dx * view.r / 900).addScaledVector(up, dy * view.r / 900);
+  } else { view.theta += dx * 0.008; view.phi = Math.min(Math.PI - 0.02, Math.max(0.02, view.phi + dy * 0.008)); }
+});
+canvas.addEventListener("wheel", e => { e.preventDefault(); view.r = Math.min(700, Math.max(25, view.r * Math.exp(e.deltaY * 0.0012))); }, { passive:false });
+function apart(t) { groups.back.position.z = 45 * t; groups.bezel.position.z = -30 * t; }
+$("apart").oninput = e => apart(+e.target.value);
+[["bBack", "back"], ["bBezel", "bezel"], ["bBoard", "board"]].forEach(([id, g]) => $(id).onclick = () => { groups[g].visible = !groups[g].visible; $(id).classList.toggle("on", groups[g].visible); });
+$("vFront").onclick = () => { view.theta = Math.PI; view.phi = Math.PI - 0.3; };
+$("vBack").onclick = () => { view.theta = Math.PI; view.phi = 0.3; };
+$("vLeft").onclick = () => { view.theta = -Math.PI / 2; view.phi = Math.PI - 1.2; };
+$("vRight").onclick = () => { view.theta = Math.PI / 2; view.phi = Math.PI - 1.2; };
+let halved = false;
+$("clip").onclick = () => { halved = !halved; $("clip").classList.toggle("on", halved); scene.traverse(o => { if (o.material) { o.material.clippingPlanes = halved ? [cut] : []; o.material.needsUpdate = true; } }); };
+// #look=turn,tilt,distance,x,y,z  and  #set=apart:0.6,hide:bezel+board,cut:1   (both may be given, joined by &)
+decodeURIComponent(location.hash.slice(1)).split("&").forEach(part => {
+  const [k, v] = part.split("=");
+  if (k === "look") { const n = v.split(",").map(Number); view.theta = n[0]; view.phi = n[1]; view.r = n[2]; view.target.set(n[3] || 0, n[4] || 0, n[5] || 0); }
+  if (k === "set") v.split(",").forEach(item => {
+    const [name, val] = item.split(":");
+    if (name === "apart") { $("apart").value = val; apart(+val); }
+    if (name === "hide") val.split("+").forEach(g => { if (groups[g]) groups[g].visible = false; });
+    if (name === "cut") $("clip").onclick();
+    if (name === "cutat") cut.constant = +val;
+    if (name === "cutaxis") cut.normal.set(val === "y" ? 0 : -1, val === "y" ? -1 : 0, 0);
+  });
+});
+resize();
+(function loop() { place(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+</script></body></html>

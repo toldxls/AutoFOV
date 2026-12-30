@@ -1,0 +1,38 @@
+{
+  "rev": "2.0-S",
+  "usb_edge": "left",
+  "ir_view": "It sits between the QT plug and the motor plug, beside the Feather's USB end.",
+  "trunks": [
+    [
+      "Q20",
+      "3",
+      "C35",
+      "1"
+    ],
+    [
+      "C35",
+      "1",
+      "C37",
+      "1"
+    ],
+    [
+      "C37",
+      "1",
+      "C38",
+      "1"
+    ],
+    [
+      "C20",
+      "1",
+      "F1",
+      "1"
+    ],
+    [
+      "F1",
+      "2",
+      "Q20",
+      "2"
+    ]
+  ],
+  "screen_turned": true
+}

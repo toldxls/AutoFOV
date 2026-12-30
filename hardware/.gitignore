@@ -1,0 +1,30 @@
+# Python and KiCad leftovers
+__pycache__/
+.DS_Store
+*.kicad_prl
+fp-info-cache
+
+# The two interactive pages are made by one command each and are megabytes of
+# embedded mesh; keep them out of history.
+#   board_explorer.html   carrier-sideways: <kicad python> make_explorer.py
+#   case_view.html        case: ./make_case.sh
+board_explorer.html
+case/case_view.html
+
+# Other people's documents (datasheets, a manual, pinout pictures, a product
+# photo). This repository is public, so they stay on this machine; where each
+# came from is in carrier/reference/SOURCES.txt.
+carrier/reference/*.pdf
+carrier/reference/*.png
+carrier/reference/*.jpg
+
+# Nothing over 1 MB goes into history (tools/hooks/pre-push). So:
+#   the routed board is kept gzipped beside the real one: carrier.kicad_pcb.gz.
+#     Routing is a search and does not come out the same twice, so this is the
+#     record of the board the fab files were made from. make_fab.sh refreshes it.
+#   the retired upright board's file is left out; its scripts are kept
+#   the case's STL files are left out: ./make_case.sh makes them in a minute
+#   Adafruit's board file for the screen (2.6 MB) is left out: see SOURCES.txt
+*.kicad_pcb
+case/*.stl
+carrier/reference/Adafruit_2.8in_TFT_cap_touch_revD.brd

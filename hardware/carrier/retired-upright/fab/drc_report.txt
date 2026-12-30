@@ -1,0 +1,42 @@
+** Drc report for carrier.kicad_pcb **
+** Created on 2026-12-30T12:14:11 **
+** Report includes: Errors, Warnings, Exclusions **
+
+** Found 6 DRC violations **
+[courtyards_overlap]: Courtyards overlap
+    Rule: board setup constraints courtyard; error
+    @(178.5750 mm, 61.9000 mm): Footprint H2
+    @(174.1300 mm, 61.9000 mm): Footprint J2
+[courtyards_overlap]: Courtyards overlap
+    Rule: board setup constraints courtyard; error
+    @(121.4250 mm, 138.1000 mm): Footprint H3
+    @(174.1300 mm, 138.1000 mm): Footprint J1
+[courtyards_overlap]: Courtyards overlap
+    Rule: board setup constraints courtyard; error
+    @(121.4250 mm, 61.9000 mm): Footprint H1
+    @(174.1300 mm, 61.9000 mm): Footprint J2
+[courtyards_overlap]: Courtyards overlap
+    Rule: board setup constraints courtyard; error
+    @(174.1300 mm, 138.1000 mm): Footprint J1
+    @(178.5750 mm, 138.1000 mm): Footprint H4
+[starved_thermal]: Thermal relief connection to zone incomplete (layer B.Cu; zone min spoke count 2; actual 1)
+    Local override; error
+    @(118.7600 mm, 59.3600 mm): Zone [GND] on B.Cu, priority 0
+    @(173.7000 mm, 126.6700 mm): PTH pad 4 [GND] of J11
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(164.0000 mm, 77.5000 mm): PCB text 'AutoFOV all-in-one rev 1.7' on F.Silkscreen
+    @(147.9375 mm, 77.1000 mm): Pad 3 [QT_DRAIN] of Q23 on F.Cu
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **
