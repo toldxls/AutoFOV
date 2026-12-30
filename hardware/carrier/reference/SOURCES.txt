@@ -1,16 +1,15 @@
 What is in this folder, and where it came from
 
 Kept in the repository
+  Adafruit_2.8in_TFT_cap_touch_revD.brd   Adafruit's board file for the 2.8-inch capacitive
+                                          touch screen (product 2090), from their GitHub
+                                          repository Adafruit-2.8-TFT-with-Capacitive-Touch-PCB.
   Adafruit_Feather_ESP32-S3.brd           Adafruit's board file for the ESP32-S3 Feather, from
                                           their GitHub. Adafruit publish their board files
                                           under CC BY-SA.
   eagle_dump.py                           lists the parts and pads in either of those files
 
 Not in the repository (other people's documents; fetch them again if they are wanted)
-  Adafruit_2.8in_TFT_cap_touch_revD.brd   Adafruit's board file for the 2.8-inch capacitive
-                                          touch screen (product 2090), from their GitHub
-                                          repository Adafruit-2.8-TFT-with-Capacitive-Touch-PCB.
-                                          Left out only because it is 2.6 MB.
   TMC2209_datasheet_rev1.03.pdf           the stepper driver: Trinamic / Analog Devices
   TPS6293x_datasheet_SLUSEA4D.pdf         the 5 V converter: Texas Instruments
   CH224_datasheet_V2.1.pdf                the USB power-delivery chip: WCH

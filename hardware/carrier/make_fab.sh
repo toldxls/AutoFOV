@@ -82,8 +82,4 @@ run "$CLI" pcb export pdf --mode-single --layers "F.SilkS,F.Fab,Edge.Cuts,F.Cu" 
   --output carrier_1to1.pdf carrier.kicad_pcb
 [ -s carrier_1to1.pdf ] || { echo "the full-size drawing was not written" >&2; exit 1; }
 
-# 7. A compressed copy of the routed board, for the repository (the board file itself is over
-#    the 1 MB limit on what may be pushed, and routing does not come out the same twice).
-gzip -9 -c carrier.kicad_pcb > carrier.kicad_pcb.gz
-
 echo "fab/ now holds:"; ls -1 fab
