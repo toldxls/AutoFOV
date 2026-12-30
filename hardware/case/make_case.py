@@ -38,6 +38,7 @@ z). That frame is left-handed, so the finished solids are mirrored in y on the
 way out.
 """
 import base64
+import gzip
 import json
 import math
 import os
@@ -891,9 +892,14 @@ def write_socket_picture(tub, front, asm):
 
 def write_view(tub, front, asm):
     def pack(m, colour, name, group, finish=0):
-        tris = mesh_of(right_handed(m)).astype(np.float32)
-        return {"name": name, "group": group, "colour": colour, "finish": finish, "n": len(tris),
-                "data": base64.b64encode(tris.tobytes()).decode()}
+        # each corner once, then three corner numbers a triangle, squeezed with gzip: a quarter of
+        # the size of writing every triangle out in full, which keeps the page under 1 MB
+        mesh = right_handed(m).to_mesh()
+        v = np.asarray(mesh.vert_properties, dtype=np.float32)[:, :3]
+        t = np.asarray(mesh.tri_verts, dtype=np.uint32)
+        blob = gzip.compress(np.ascontiguousarray(v).tobytes() + np.ascontiguousarray(t).tobytes(), 9, mtime=0)
+        return {"name": name, "group": group, "colour": colour, "finish": finish, "nv": len(v), "nt": len(t),
+                "data": base64.b64encode(blob).decode()}
     pieces = [pack(tub, 0x3b4252, "Back shell", "back"), pack(front, 0x4c566a, "Bezel", "bezel"),
               pack(asm["carrier"], 0x1f5a3a, "Board", "board"), pack(asm["parts"], 0x26262a, "Parts on the board", "board"),
               pack(asm["feather"], 0x15181d, "Feather", "board"),
@@ -903,7 +909,7 @@ def write_view(tub, front, asm):
     info = {"pieces": pieces, "size": [2 * OX, 2 * OY, Z_BACK_OUT - Z_FRONT], "z": [Z_FRONT, Z_BACK_OUT]}
     page = open(os.path.join(HERE, "case_page.html")).read()
     three = open(os.path.join(HERE, "..", "carrier", "vendor", "three.min.js")).read()
-    page = page.replace("/*__THREE__*/", three).replace("/*__DATA__*/", json.dumps(info, separators=(",", ":")))
+    page = page.replace("/*__THREE_GZ__*/", base64.b64encode(gzip.compress(three.encode(), 9, mtime=0)).decode()).replace("/*__DATA__*/", json.dumps(info, separators=(",", ":")))
     with open(os.path.join(HERE, "case_view.html"), "w") as f:
         f.write(page)
     print(f"  case_view.html: {os.path.getsize(os.path.join(HERE, 'case_view.html')) // 1024} KB")

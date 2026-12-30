@@ -18,8 +18,13 @@
   <button id="clip">Cut in half</button>
 </div>
 <div id="note">Drag to turn, scroll to zoom, right-drag to slide. The case as it would print, on the board it is built round.</div>
-<script>/*__THREE__*/</script>
 <script>
+// The 3D library is stored squeezed (gzip, then base64) to keep this page small; it is unpacked
+// here and the page's own code runs once it is ready.
+(async () => {
+const three_packed = atob("/*__THREE_GZ__*/"), three_bytes = new Uint8Array(three_packed.length);
+for (let i = 0; i < three_packed.length; i++) three_bytes[i] = three_packed.charCodeAt(i);
+(0, eval)(await new Response(new Blob([three_bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
 const D = /*__DATA__*/;
 const $ = id => document.getElementById(id);
 const canvas = $("c");
@@ -34,14 +39,20 @@ const cut = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);          // hides e
 const FINISH = [{ roughness:0.75, metalness:0 }, { roughness:0.25, metalness:0 }, { roughness:0.4, metalness:0.9 }];
 const groups = { back:new THREE.Group(), bezel:new THREE.Group(), board:new THREE.Group() };
 Object.values(groups).forEach(g => scene.add(g));
-D.pieces.forEach(p => {
+// Each piece is stored as its corners and three corner numbers a triangle, squeezed with gzip.
+async function unpack(p) {
   const raw = atob(p.data), bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  const v = new Float32Array(buf, 0, p.nv * 3), t = new Uint32Array(buf, p.nv * 12, p.nt * 3);
+  const flat = new Float32Array(p.nt * 9);          // written out a triangle at a time, so that faces shade flat
+  for (let i = 0; i < t.length; i++) { flat[3 * i] = v[3 * t[i]]; flat[3 * i + 1] = v[3 * t[i] + 1]; flat[3 * i + 2] = v[3 * t[i] + 2]; }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(bytes.buffer), 3)); geo.computeVertexNormals();
+  geo.setAttribute("position", new THREE.BufferAttribute(flat, 3)); geo.computeVertexNormals();
   const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial(Object.assign({ color:p.colour, side:THREE.DoubleSide, clippingPlanes:[] }, FINISH[p.finish])));
   groups[p.group].add(m);
-});
+}
+const loaded = Promise.all(D.pieces.map(unpack));
 // The model's z runs from the screen (negative) to the back; show it with the screen up or down as the view asks.
 // It is used with the screen toward you and its sockets on your left, which puts the screen's SPI row
 // at the top: the views below are set up that way round.
@@ -76,7 +87,7 @@ $("vRight").onclick = () => { view.theta = Math.PI / 2; view.phi = Math.PI - 1.2
 let halved = false;
 $("clip").onclick = () => { halved = !halved; $("clip").classList.toggle("on", halved); scene.traverse(o => { if (o.material) { o.material.clippingPlanes = halved ? [cut] : []; o.material.needsUpdate = true; } }); };
 // #look=turn,tilt,distance,x,y,z  and  #set=apart:0.6,hide:bezel+board,cut:1   (both may be given, joined by &)
-decodeURIComponent(location.hash.slice(1)).split("&").forEach(part => {
+loaded.then(() => decodeURIComponent(location.hash.slice(1)).split("&").forEach(part => {
   const [k, v] = part.split("=");
   if (k === "look") { const n = v.split(",").map(Number); view.theta = n[0]; view.phi = n[1]; view.r = n[2]; view.target.set(n[3] || 0, n[4] || 0, n[5] || 0); }
   if (k === "set") v.split(",").forEach(item => {
@@ -87,7 +98,8 @@ decodeURIComponent(location.hash.slice(1)).split("&").forEach(part => {
     if (name === "cutat") cut.constant = +val;
     if (name === "cutaxis") cut.normal.set(val === "y" ? 0 : -1, val === "y" ? -1 : 0, 0);
   });
-});
+}));
 resize();
 (function loop() { place(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+})();
 </script></body></html>

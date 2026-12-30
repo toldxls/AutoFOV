@@ -11,6 +11,8 @@ library (three.js, MIT licence) is copied into it from vendor/.
 Run with KiCad's Python:
     <kicad python> make_explorer.py
 """
+import base64
+import gzip
 import json
 import math
 import os
@@ -235,7 +237,7 @@ with open(os.path.join(HERE, "board.json"), "w") as f:
 
 page = open(os.path.join(SHARED, "explorer_page.html")).read()
 three = open(os.path.join(SHARED, "vendor", "three.min.js")).read()
-page = page.replace("/*__THREE__*/", three).replace("/*__DATA__*/", json.dumps(data, separators=(",", ":")))
+page = page.replace("/*__THREE_GZ__*/", base64.b64encode(gzip.compress(three.encode(), 9, mtime=0)).decode()).replace("/*__DATA__*/", json.dumps(data, separators=(",", ":")))
 out = os.path.join(HERE, "board_explorer.html")
 with open(out, "w") as f:
     f.write(page)

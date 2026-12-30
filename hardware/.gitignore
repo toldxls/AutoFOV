@@ -4,12 +4,9 @@ __pycache__/
 *.kicad_prl
 fp-info-cache
 
-# The two interactive pages are made by one command each and are megabytes of
-# embedded mesh; keep them out of history.
-#   board_explorer.html   carrier-sideways: <kicad python> make_explorer.py
-#   case_view.html        case: ./make_case.sh
-board_explorer.html
-case/case_view.html
+# The retired board's interactive page (the live two are kept: the board's
+# carrier-sideways/board_explorer.html and the case's case/case_view.html).
+carrier/retired-upright/board_explorer.html
 
 # Other people's documents (datasheets, a manual, pinout pictures, a product
 # photo). This repository is public, so they stay on this machine; where each

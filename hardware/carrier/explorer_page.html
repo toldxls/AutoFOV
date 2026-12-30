@@ -52,8 +52,13 @@
   <div id="tip"></div><div id="err"></div>
 </div>
 <div id="side"></div>
-<script>/*__THREE__*/</script>
 <script>
+// The 3D library is stored squeezed (gzip, then base64) to keep this page small; it is unpacked
+// here and the page's own code runs once it is ready.
+(async () => {
+const three_packed = atob("/*__THREE_GZ__*/"), three_bytes = new Uint8Array(three_packed.length);
+for (let i = 0; i < three_packed.length; i++) three_bytes[i] = three_packed.charCodeAt(i);
+(0, eval)(await new Response(new Blob([three_bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
 "use strict";
 window.__status = { ok:false, errors:[] };
 window.addEventListener("error", e => { window.__status.errors.push(String(e.message)); document.getElementById("err").textContent += e.message + "\n"; });
@@ -460,6 +465,7 @@ resize(); paint(); fromHash();
 window.__status.ok = true;
 window.__status.counts = { parts:D.parts.length, nets:Object.keys(D.nets).length, tracks:D.tracks.length, pickable:pickable.length };
 document.body.dataset.ready = JSON.stringify(window.__status);
+})();
 </script>
 </body>
 </html>
