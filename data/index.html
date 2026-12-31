@@ -2463,8 +2463,13 @@
                 <div id="btn-capture" class="gfx-btn"
                      style="width: 110px; height: 32px; font-size: 12px;
                             letter-spacing: 0.6px; background-color: #A800F8;"
-                     onclick="sendCommand('ir','capture')" title="MJKZZ capture photo">
+                     onclick="sendCommand('ir','capture')" title="Take a picture">
                     <svg width="19" height="15" style="vertical-align:-2px; margin-right:5px;"><use href="#ico-camera"/></svg>CAPTURE
+                </div>
+                <div id="btn-rail" class="gfx-btn"
+                     style="display:none; width: 80px; height: 32px; font-size: 12px;
+                            letter-spacing: 0.6px; background-color: #0c5a52;"
+                     onclick="railOpen()" title="The focus rail: position, stack, motor settings, checks">RAIL
                 </div>
             </div>
             <div id="connection-status" style="display:none;"></div>
@@ -2472,6 +2477,170 @@
         </div>
     </div><!-- end hardware-bezel -->
     </div><!-- end bezel-scroller -->
+
+    <!-- ===== RAIL: the all-in-one board's focus rail. Shown only when the
+         device says it is on that board (state "carrier"). A full-window
+         panel like the vibration analyser; it polls GET /rail while open and
+         sends {rail: "..."} commands. Everything it shows comes from the
+         device; nothing is worked out here but the layout. -->
+    <style>
+      #rail-panel { display:none; position:fixed; inset:0; z-index:410; background:#06120f; color:#cfe7df;
+        font-family:monospace; flex-direction:column; }
+      #rail-panel.open { display:flex; }
+      #rl-head { flex:0 0 auto; display:flex; align-items:center; gap:12px; padding:9px 16px; background:#0c2b2e;
+        border-bottom:1px solid #1f3a33; }
+      #rl-title { color:#00c8b4; font-weight:bold; letter-spacing:1px; font-size:14px; }
+      #rl-board { color:#7a958c; font-size:11px; }
+      #rl-state { flex:1 1 auto; text-align:center; font-size:13px; color:#9fe6cf; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .rl-btn { cursor:pointer; user-select:none; border-radius:6px; padding:8px 12px; font-size:12px; font-weight:bold;
+        letter-spacing:0.5px; text-align:center; color:#e8fff7; background:#17433f; border:1px solid #2a6a61; }
+      .rl-btn:hover { filter:brightness(1.2); }
+      .rl-btn:active { transform:translateY(1px); }
+      .rl-stop { background:#8a1420; border-color:#d0404d; font-size:14px; padding:9px 22px; }
+      .rl-go { background:#0f6a2c; border-color:#2fbf5c; }
+      .rl-shoot { background:#5b1f8f; border-color:#a45be0; }
+      .rl-quiet { background:#10302c; border-color:#1f4a43; color:#9fc9bd; font-weight:normal; }
+      #rl-note { flex:0 0 auto; padding:7px 16px; font-size:12px; color:#ffd58a; background:#14211c; border-bottom:1px solid #1f3a33; min-height:15px; }
+      #rl-body { flex:1 1 auto; overflow:auto; padding:14px; display:grid; gap:14px; align-content:start;
+        grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); }
+      .rl-card { background:#0a1c18; border:1px solid #1f3a33; border-radius:8px; padding:12px 14px; }
+      .rl-k { color:#5e8c7e; font-size:10px; letter-spacing:1.5px; text-transform:uppercase; margin-bottom:10px; }
+      .rl-big { font-size:30px; color:#eafff8; text-align:center; margin:2px 0 10px; }
+      .rl-row { display:flex; align-items:center; gap:8px; margin:6px 0; font-size:12px; }
+      .rl-row > label, .rl-row > .rl-l { flex:0 0 112px; color:#8fb3a8; }
+      .rl-row > .rl-v { flex:1 1 auto; color:#eafff8; }
+      .rl-row input, .rl-row select { flex:1 1 60px; min-width:0; background:#06120f; color:#eafff8; border:1px solid #2a4a42;
+        border-radius:4px; padding:5px 6px; font-family:monospace; font-size:12px; }
+      .rl-row .rl-u { flex:0 0 46px; color:#5e8c7e; font-size:11px; }
+      .rl-row .rl-btn { flex:0 0 auto; padding:5px 9px; font-size:11px; white-space:nowrap; }
+      .rl-three .rl-btn, .rl-jog .rl-btn { white-space:nowrap; padding-left:4px; padding-right:4px; }
+      .rl-hint { color:#5e8c7e; font-size:10.5px; line-height:1.45; margin-top:8px; }
+      .rl-jog { display:grid; grid-template-columns:repeat(6, 1fr); gap:6px; margin-bottom:8px; }
+      .rl-three { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; }
+      .rl-two { display:grid; grid-template-columns:repeat(2, 1fr); gap:6px; }
+      .rl-lim { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; border:1px solid #2a4a42; color:#7a958c; margin-left:6px; }
+      .rl-lim.on { background:#8a1420; border-color:#d0404d; color:#ffe0e4; }
+      #rl-bar { height:6px; background:#10302c; border-radius:3px; overflow:hidden; margin:10px 0 4px; }
+      #rl-bar > div { height:100%; width:0; background:#2fbf5c; }
+      .rl-ck { display:flex; gap:8px; font-size:11.5px; margin:4px 0; align-items:baseline; }
+      .rl-dot { flex:0 0 9px; height:9px; border-radius:50%; background:#3a4a46; position:relative; top:1px; }
+      .rl-dot.s0 { background:#3ddc84; } .rl-dot.s1 { background:#ffaa00; } .rl-dot.s2 { background:#ff5566; }
+      .rl-ck b { flex:0 0 118px; color:#8fb3a8; font-weight:normal; }
+      .rl-ck span { color:#cfe7df; }
+      .rl-code { display:flex; justify-content:space-between; gap:8px; font-size:11.5px; padding:4px 7px; border-radius:4px; cursor:pointer; }
+      .rl-code:hover { background:#10302c; }
+      .rl-code.unset span { color:#7a958c; } .rl-code.learn { background:#3a2c00; color:#ffd58a; }
+      #rl-codes { display:grid; grid-template-columns:repeat(2, 1fr); gap:2px 10px; }
+    </style>
+    <div id="rail-panel">
+      <div id="rl-head">
+        <div><div id="rl-title">RAIL</div><div id="rl-board">&mdash;</div></div>
+        <div id="rl-state">&mdash;</div>
+        <div class="rl-btn rl-stop" onclick="railCmd('stop')" title="Stops the stack, the motor and the shutter">STOP</div>
+        <div class="rl-btn rl-quiet" onclick="railClose()" title="Close">X</div>
+      </div>
+      <div id="rl-note"></div>
+      <div id="rl-body">
+
+        <div class="rl-card">
+          <div class="rl-k">Position <span id="rl-lima" class="rl-lim">limit A</span><span id="rl-limb" class="rl-lim">limit B</span></div>
+          <div id="rl-pos" class="rl-big">&mdash;</div>
+          <div class="rl-jog">
+            <div class="rl-btn" onclick="railCmd('run:-1')" title="Run back until STOP or a limit switch">&laquo;</div>
+            <div class="rl-btn" onclick="railCmd('steps:-10')" title="Ten steps back">-10</div>
+            <div class="rl-btn" onclick="railCmd('steps:-1')" title="One step back">-1</div>
+            <div class="rl-btn" onclick="railCmd('steps:1')" title="One step forward">+1</div>
+            <div class="rl-btn" onclick="railCmd('steps:10')" title="Ten steps forward">+10</div>
+            <div class="rl-btn" onclick="railCmd('run:1')" title="Run forward until STOP or a limit switch">&raquo;</div>
+          </div>
+          <div class="rl-three">
+            <div class="rl-btn rl-quiet" onclick="railCmd('goto:start')">Go to Start</div>
+            <div class="rl-btn rl-quiet" onclick="railCmd('goto:end')">Go to End</div>
+            <div class="rl-btn rl-quiet" onclick="railCmd('zero')" title="Call this place 0. Start and End keep their places on the rail.">Zero here</div>
+          </div>
+          <div class="rl-hint">The numbered buttons move by the step size set under Stack. Forward is toward limit switch A.
+            Position is counted from where the rail was when it was switched on.</div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Stack</div>
+          <div class="rl-row"><label>Start</label><input id="rl-in-start" type="number" step="any" data-set="start"><span class="rl-u">&micro;m</span>
+            <div class="rl-btn rl-quiet" onclick="railCmd('mark:start')" title="Copy the present position into Start">Set here</div></div>
+          <div class="rl-row"><label>End</label><input id="rl-in-end" type="number" step="any" data-set="end"><span class="rl-u">&micro;m</span>
+            <div class="rl-btn rl-quiet" onclick="railCmd('mark:end')" title="Copy the present position into End">Set here</div></div>
+          <div class="rl-row"><label>Step</label><input id="rl-in-step" type="number" step="any" min="0" data-set="step"><span class="rl-u">&micro;m</span></div>
+          <div class="rl-row"><label>Shots</label><input id="rl-in-shots" type="number" step="1" min="1" data-set="shots"><span class="rl-u"></span></div>
+          <div class="rl-row"><span class="rl-l">Depth</span><span id="rl-depth" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><span class="rl-l">Spacing</span><span id="rl-actual" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><span class="rl-l">Takes about</span><span id="rl-time" class="rl-v">&mdash;</span></div>
+          <div id="rl-bar"><div></div></div>
+          <div class="rl-three">
+            <div class="rl-btn rl-go" onclick="railCmd('start')">START STACK</div>
+            <div class="rl-btn rl-shoot" onclick="railCmd('shoot')" title="Fire the camera once">TAKE A PICTURE</div>
+            <div class="rl-btn rl-stop" style="font-size:12px; padding:8px 12px;" onclick="railCmd('stop')">STOP</div>
+          </div>
+          <div class="rl-hint">One picture is taken at Start and one at End, with the rest spread evenly between, as the MJKZZ does.
+            Changing Step changes Shots, and the other way round.</div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Motor and rail</div>
+          <div class="rl-row"><label>Microstepping</label><select id="rl-in-mstep" data-set="mstep">
+            <option value="1">full step</option><option value="2">1/2</option><option value="4">1/4</option><option value="8">1/8</option>
+            <option value="16">1/16</option><option value="32">1/32</option><option value="64">1/64</option><option value="128">1/128</option>
+            <option value="256">1/256</option></select><span id="rl-pulse" class="rl-u" style="flex-basis:104px; white-space:nowrap;"></span></div>
+          <div class="rl-row"><label>Power</label><input id="rl-in-run" type="number" step="50" data-set="run"><span class="rl-u">mA</span></div>
+          <div class="rl-row"><label>Idle</label><input id="rl-in-idle" type="number" step="50" data-set="idle"><span class="rl-u">mA</span></div>
+          <div class="rl-row"><label>Screw pitch</label><input id="rl-in-pitch" type="number" step="1" data-set="pitch"><span class="rl-u">&micro;m</span></div>
+          <div class="rl-row"><label>Steps per turn</label><input id="rl-in-trev" type="number" step="1" data-set="trev"><span class="rl-u"></span></div>
+          <div class="rl-row"><label>Backlash</label><input id="rl-in-backlash" type="number" step="1" data-set="backlash"><span class="rl-u">/128</span></div>
+          <div class="rl-row"><label>Top speed</label><input id="rl-in-speed" type="number" step="50" data-set="speed"><span class="rl-u">&micro;m/s</span></div>
+          <div class="rl-row"><label>Turn the other way</label><select id="rl-in-reverse" data-set="reverse"><option value="0">no</option><option value="1">yes</option></select><span class="rl-u"></span></div>
+          <div class="rl-row"><label>After a stack</label><select id="rl-in-return" data-set="return"><option value="1">go back to Start</option><option value="0">stay at End</option></select><span class="rl-u"></span></div>
+          <div class="rl-hint">Power and Idle are the motor current, RMS, moving and standing still (the board's ceiling is 1350 mA).
+            Backlash is counted in 1/128 steps, as on the MJKZZ. <span id="rl-runnote"></span></div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Timing, for each picture</div>
+          <div class="rl-row"><label>Wait</label><input id="rl-in-wait" type="number" step="50" data-set="wait"><span class="rl-u">ms</span></div>
+          <div class="rl-row"><label>Snap</label><input id="rl-in-snap" type="number" step="10" data-set="snap"><span class="rl-u">ms</span></div>
+          <div class="rl-row"><label>Hold</label><input id="rl-in-hold" type="number" step="50" data-set="hold"><span class="rl-u">ms</span></div>
+          <div class="rl-row"><label>Idle after</label><input id="rl-in-tout" type="number" step="100" data-set="tout"><span class="rl-u">ms</span></div>
+          <div class="rl-hint">After each move the rail waits (Wait) for things to settle, holds the shutter contact closed (Snap),
+            then stays still for the exposure (Hold) before moving on. Standing still for longer than "Idle after", the motor
+            drops to its idle current.</div>
+          <div class="rl-two" style="margin-top:10px;">
+            <div class="rl-btn rl-quiet" onclick="railCmd('save')" title="Settings are saved by themselves a moment after a change; this does it now">Save now</div>
+            <div class="rl-btn rl-quiet" onclick="railCmd('recall')" title="Put back the settings last saved">Recall saved</div>
+          </div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Power and checks</div>
+          <div class="rl-row"><span class="rl-l">Motor supply</span><span id="rl-vm" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><span class="rl-l">Motor driver</span><span id="rl-drv" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><span class="rl-l">Red LED</span><span id="rl-red" class="rl-v">&mdash;</span></div>
+          <div id="rl-checks" style="margin-top:8px;"></div>
+          <div class="rl-two" style="margin-top:10px;">
+            <div class="rl-btn rl-quiet" onclick="railCmd('check')">Run the checks again</div>
+          </div>
+          <div class="rl-hint">Red LED: on steadily after a move was stopped by a limit switch or a driver fault (STOP clears it).
+            Blinking, count the blinks: 1 motor supply, 2 motor driver, 3 limit switches, 4 a sensor or the touch panel,
+            5 the remote receiver, 6 the Feather was not recognised. Blue: the motor is turning; it winks once for a remote
+            button it understood and twice for one it did not. White: the camera's shutter.</div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Remote</div>
+          <div class="rl-row"><span class="rl-l">Last received</span><span id="rl-irlast" class="rl-v">&mdash;</span></div>
+          <div id="rl-codes"></div>
+          <div class="rl-hint">To teach a button, click its name here and then press it on the remote. Click a name that is
+            being taught to cancel. Buttons marked "not set" do nothing yet.</div>
+        </div>
+
+      </div>
+    </div>
 
     <!-- ===== V12: expanded vibration analyser. Lives OUTSIDE #ili9341-display
          so it is neither clipped to 240x320 nor 2x-scaled — a real high-res
@@ -16504,6 +16673,7 @@
         // ── MJKZZ stack-running state (device is the source of truth) ──
         // Keeps the bezel STACK toggle in sync no matter where start/stop was
         // issued — bezel button, the IR REMOTE screen, or the device's IR panel.
+        if (data.carrier !== undefined) railSetCarrier(!!data.carrier);
         if (data.stackActive !== undefined) {
             const active = !!data.stackActive;
             if (active !== stackStartActive) {
@@ -16858,6 +17028,112 @@
                 status.style.color = '#FFA500';
             }
         }
+    });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // RAIL — the all-in-one board's focus rail. The device owns every number;
+    // this only shows GET /rail and sends {rail: "..."} commands.
+    // ─────────────────────────────────────────────────────────────────────────
+    let railTimer = null, railBusy = false, railMisses = 0;
+    const RAIL_PHASE = ['', 'going to Start', 'settling', 'shutter', 'exposing', 'moving', 'going back to Start'];
+    function railSetCarrier(on) {
+        if (state.carrier === on) return;
+        state.carrier = on;
+        const b = document.getElementById('btn-rail'), lab = document.getElementById('mjkzz-label');
+        if (b) b.style.display = on ? '' : 'none';
+        if (lab) lab.innerText = on ? 'Rail controls' : 'MJKZZ controls';
+    }
+    function railCmd(v) {
+        sendCommand('rail', v);
+        setTimeout(railPoll, 150);          // show the result without waiting for the next tick
+    }
+    function railOpen() {
+        document.getElementById('rail-panel').classList.add('open');
+        railPoll();
+        if (!railTimer) railTimer = setInterval(railPoll, 400);
+    }
+    function railClose() {
+        document.getElementById('rail-panel').classList.remove('open');
+        if (railTimer) { clearInterval(railTimer); railTimer = null; }
+    }
+    async function railPoll() {
+        if (railBusy) return;
+        railBusy = true;
+        try {
+            const r = await calioAuthedFetch('/rail', { cache: 'no-store', timeoutMs: 3000, silent: true });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            railMisses = 0;
+            railRender(await r.json());
+        } catch (e) {
+            if (++railMisses >= 3) document.getElementById('rl-state').innerText = 'No answer from the device';
+        } finally { railBusy = false; }
+    }
+    function railUm(v) {
+        if (v === undefined || v === null) return '—';
+        return Math.abs(v) >= 10000 ? (v / 1000).toFixed(3) + ' mm' : v.toFixed(2) + ' µm';
+    }
+    function railDuration(sec) {
+        if (sec < 90) return sec + ' s';
+        const m = Math.floor(sec / 60), s = sec % 60;
+        return m < 90 ? m + ' min ' + s + ' s' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+    }
+    // A value goes into its box unless the user is typing in it.
+    function railPut(id, v) {
+        const el = document.getElementById(id);
+        if (!el || document.activeElement === el) return;
+        const t = String(v);
+        if (el.value !== t) el.value = t;
+    }
+    function railRender(s) {
+        const g = id => document.getElementById(id);
+        g('rl-board').innerText = s.board + ' · ' + s.flashMB + ' MB flash · ' + s.psramMB + ' MB PSRAM';
+        if (!s.carrier) { g('rl-state').innerText = 'This instrument is hand-wired: there is no rail to drive.'; return; }
+        const stack = s.phase > 0;
+        let st = 'Ready', col = '#9fe6cf';
+        if (stack) { st = 'Stack: picture ' + Math.min(s.shot + 1, s.shots) + ' of ' + s.shots + ' · ' + RAIL_PHASE[s.phase]; col = '#7dffb0'; }
+        else if (s.moving) { st = 'Moving'; col = '#8fd0ff'; }
+        else if (s.fault) { st = 'Stopped by a fault — press STOP to clear it'; col = '#ff8a94'; }
+        else if (s.red) { st = 'Not ready — see the checks'; col = '#ffaa00'; }
+        g('rl-state').innerText = st; g('rl-state').style.color = col;
+        g('rl-note').innerText = s.note || '';
+        g('rl-pos').innerText = railUm(s.pos);
+        g('rl-lima').classList.toggle('on', !!s.limA);
+        g('rl-limb').classList.toggle('on', !!s.limB);
+        railPut('rl-in-start', +s.start.toFixed(3)); railPut('rl-in-end', +s.end.toFixed(3));
+        railPut('rl-in-step', +s.step.toFixed(4));   railPut('rl-in-shots', s.shots);
+        g('rl-depth').innerText = railUm(s.depth);
+        g('rl-actual').innerText = s.shots > 1 ? s.stepActual.toFixed(3) + ' µm between pictures' : 'one picture';
+        g('rl-time').innerText = railDuration(s.seconds) + ', plus the moves';
+        g('rl-bar').firstElementChild.style.width = (stack && s.shots ? Math.round(100 * s.shot / s.shots) : 0) + '%';
+        const c = s.set;
+        railPut('rl-in-mstep', c.mstep); railPut('rl-in-run', c.run); railPut('rl-in-idle', c.idle); railPut('rl-in-pitch', c.pitch);
+        railPut('rl-in-trev', c.trev); railPut('rl-in-backlash', c.backlash); railPut('rl-in-speed', c.speed);
+        railPut('rl-in-reverse', c.reverse); railPut('rl-in-return', c['return']);
+        railPut('rl-in-wait', c.wait); railPut('rl-in-snap', c.snap); railPut('rl-in-hold', c.hold); railPut('rl-in-tout', c.tout);
+        g('rl-pulse').innerText = (s.pulse * 1000).toFixed(0) + ' nm a pulse';
+        g('rl-runnote').innerText = (s.drv.runMa && s.drv.runMa < c.run)
+            ? 'On this charger the motor is being held to ' + s.drv.runMa + ' mA.' : '';
+        const p = s.pd;
+        g('rl-vm').innerText = s.vm.toFixed(1) + ' V' + (p.found ? ' · asked the charger for ' + p.asked + ' V' +
+            (p.maxMa ? ' (up to ' + (p.maxMa / 1000).toFixed(2) + ' A)' : '') : '');
+        g('rl-drv').innerText = !s.drv.answering ? 'not answering' :
+            (s.drv.on ? 'on, holding the motor' : (s.drv.asked ? 'asked on, but off' : 'off until the first move'));
+        g('rl-red').innerText = s.red === 255 ? 'on steadily' : s.red ? s.red + (s.red === 1 ? ' blink' : ' blinks') : 'off';
+        g('rl-checks').innerHTML = s.checks.map(k =>
+            '<div class="rl-ck"><i class="rl-dot s' + k.s + '"></i><b>' + campickEsc(k.n) + '</b><span>' + campickEsc(k.d) + '</span></div>').join('');
+        const ir = s.ir, hex = v => '0x' + v.toString(16).toUpperCase().padStart(2, '0');
+        g('rl-irlast').innerText = ir.count ? hex(ir.last) + ' (address ' + hex(ir.addr & 0xFF) + '), ' + ir.count + ' so far' : 'nothing yet';
+        g('rl-codes').innerHTML = ir.codes.map(k => {
+            const learning = ir.learn === k.a;
+            return '<div class="rl-code' + (k.c === undefined ? ' unset' : '') + (learning ? ' learn' : '') +
+                '" onclick="railCmd(\'learn:' + (learning ? 0 : k.a) + '\')"><b style="font-weight:normal;">' + campickEsc(k.n) +
+                '</b><span>' + (learning ? 'press it now…' : k.c === undefined ? 'not set' : hex(k.c)) + '</span></div>';
+        }).join('');
+    }
+    // A setting is sent when its box is left or Enter is pressed.
+    document.querySelectorAll('#rail-panel [data-set]').forEach(el => {
+        el.addEventListener('change', () => { if (el.value !== '') railCmd('set:' + el.dataset.set + '=' + el.value); });
+        el.addEventListener('keydown', e => { if (e.key === 'Enter') el.blur(); });
     });
     </script>
 </body>

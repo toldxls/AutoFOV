@@ -1,0 +1,12 @@
+# The flash layout for a 16 MB Feather (the FeatherS3[D]). The program is the
+# same one the 4 MB Feather runs; only the room round it is bigger: 4 MB a slot
+# in place of 1.8 MB, and 7.9 MB of file space in place of 256 KB.
+# Written once over USB by tools/flash_feathers3d.sh. Updates over WiFi never
+# touch this table. NOT one of the files that count toward the version.
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x400000,
+app1,     app,  ota_1,   0x410000, 0x400000,
+spiffs,   data, spiffs,  0x810000, 0x7E0000,
+coredump, data, coredump,0xFF0000, 0x10000,

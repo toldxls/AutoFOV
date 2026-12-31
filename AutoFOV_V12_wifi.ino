@@ -1039,9 +1039,15 @@ void wifiSetup() {
     }
 
     // GPIO0 (BOOT button) held LOW at power-on → force captive portal
-    pinMode(0, INPUT_PULLUP);
-    delay(50);
-    bool forcePortal = (digitalRead(0) == LOW);
+    // (Where GPIO 0 is also the screen's select line, the FeatherS3[D] on the
+    // all-in-one board, it was read once in boardDetect() and is left alone here.)
+    bool forcePortal;
+    if (g_pins.tftCs == 0) forcePortal = g_board.bootHeld;
+    else {
+        pinMode(0, INPUT_PULLUP);
+        delay(50);
+        forcePortal = (digitalRead(0) == LOW);
+    }
 
     // Load saved credentials and notify URL
     wifiPrefs.begin("wifi", true);   // read-only
@@ -2249,6 +2255,17 @@ static void startFullServer() {
         req->send(200, "application/json", out);
     });
 
+    // GET /rail — the all-in-one board: which Feather this is, the rail's
+    // position and settings, the charger, the motor driver, the remote's codes
+    // and the start-up checks. Its own JSON document, read from a copy loop()
+    // keeps for it (carrierJson). The dashboard's RAIL screen polls it while
+    // open. On the hand-wired instrument it says only what the board is.
+    httpServer.on("/rail", HTTP_GET, [](AsyncWebServerRequest* req) {
+        if (!apiAuthed(req)) { req->send(403, "text/plain", "Forbidden"); return; }
+        String out; carrierJson(out);
+        req->send(200, "application/json", out);
+    });
+
     // GET /diag — V12.5 boot/crash diagnostics. Its OWN JSON doc, deliberately
     // NOT folded into buildFullStateJson (keeps that 4096 budget untouched).
     // Reading g_rtc here (Core 0/AsyncTCP) is a plain memory read; the ring is a
@@ -3420,14 +3437,14 @@ static void handleWifiCommand(const char* key, const char* val) {
     // ── Trigger LED enabled flag ──────────────────────────────────────────────
     } else if (strcmp(key, "ledEnabled") == 0) {
         ledEnabled = (iVal != 0);
-        analogWrite(TRIGGER_LED_PIN, ledEnabled ? (255 - currentLedDuty) : 255);
+        trigLedWrite(ledEnabled ? (255 - currentLedDuty) : 255);
         calibPrefsDirty = true; lastCalibEditMs = millis();   // deferred NVS save
         if (currentMode == BRIGHTNESS_SETTINGS) drawBrightnessSettingsUI();  // toggle text+color changes
 
     // ── Trigger LED duty (0-127: max safe duty matches on-device slider) ──────
     } else if (strcmp(key, "ledDuty") == 0) {
         currentLedDuty = constrain(iVal, 0, 127);
-        analogWrite(TRIGGER_LED_PIN, ledEnabled ? (255 - currentLedDuty) : 255);
+        trigLedWrite(ledEnabled ? (255 - currentLedDuty) : 255);
         calibPrefsDirty = true; lastCalibEditMs = millis();   // deferred NVS save
         if (currentMode == BRIGHTNESS_SETTINGS) refreshBrightnessSettingsValues(true);
 
@@ -3786,12 +3803,16 @@ static void handleWifiCommand(const char* key, const char* val) {
     // ── IR remote (MJKZZ stacking controller) ────────────────────────────────
     //    val = button name; fires the matching NEC code over the IR LED.
     //    Runs on Core 1 via wifiLoop(), so the blocking sendNEC() is safe here.
+    // ── The rail, on the all-in-one board (carrier tab). One word, or name:value.
+    } else if (strcmp(key, "rail") == 0) {
+        carrierCommand(val);
+
     } else if (strcmp(key, "ir") == 0) {
         if      (strcmp(val, "start")   == 0) irSendStart();
         else if (strcmp(val, "stop")    == 0) irSendStop();    // a 5-frame burst; loop() sends the rest
-        else if (strcmp(val, "up")      == 0) irLed.sendNEC(IR_MJKZZ_UP);
-        else if (strcmp(val, "down")    == 0) irLed.sendNEC(IR_MJKZZ_DOWN);
-        else if (strcmp(val, "capture") == 0) irLed.sendNEC(IR_MJKZZ_CAPTURE);
+        else if (strcmp(val, "up")      == 0) irSendButton(2);
+        else if (strcmp(val, "down")    == 0) irSendButton(3);
+        else if (strcmp(val, "capture") == 0) irSendButton(4);
 
     // ── Remote menu navigation (web → device) ────────────────────────────────
     //    val = web screen-id (e.g. "screen-settings"). Mirrors the web menu
@@ -4076,6 +4097,7 @@ static void buildFullStateJson(String& out, bool includeCalGraph) {
     doc["measStep"]      = roundf(measuredPerStep * 10.0f) / 10.0f;
     doc["measSh"]        = (int)measuredPulses;
     doc["stackActive"]   = mjkzzStackActive ? 1 : 0;   // V12.3: MJKZZ stack running?
+    doc["carrier"]       = boardIsCarrier() ? 1 : 0;   // on the all-in-one board: the dashboard shows the RAIL screen
     doc["brightness"]    = currentBrightness;
     doc["ledEnabled"]    = ledEnabled ? 1 : 0;
     doc["ledDuty"]       = currentLedDuty;

@@ -1,0 +1,220 @@
+// Tests for carrier_core.h, run on a computer: bash tools/test_carrier_core.sh
+#include "../carrier_core.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+static int failures = 0, checks = 0;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d  %s\n      ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+using namespace rail;
+
+static void units() {
+  Settings s = defaults();
+  CHECK(grid(s) == 16, "1/16 microstepping moves 16 ticks a pulse, got %d", grid(s));
+  // 1 mm screw, 400 steps a turn, 1/16: one pulse is 0.15625 um (the firmware's BASE_STEP_UM)
+  CHECK(std::fabs(ticksToUm(s, grid(s)) - 0.15625) < 1e-9, "one pulse = %.6f um", ticksToUm(s, grid(s)));
+  CHECK(umToTicks(s, 1000.0) == 400 * 256, "1 mm = one turn, got %d ticks", umToTicks(s, 1000.0));
+  CHECK(umToTicks(s, -0.2) == -16, "-0.2 um rounds to one pulse back, got %d", umToTicks(s, -0.2));
+  CHECK(umToTicks(s, 0.05) == 0, "0.05 um is under half a pulse, got %d", umToTicks(s, 0.05));
+  CHECK(std::fabs(stepsPerUm(s) - 6.4) < 1e-9, "pulses per um %.4f", stepsPerUm(s));
+  CHECK(mresFor(256) == 0 && mresFor(16) == 4 && mresFor(1) == 8 && mresFor(128) == 1, "driver microstep codes");
+  // 0.15 ohm sense resistors: full scale 1352 mA RMS
+  CHECK(currentSetting(880, 1352) == 20, "880 mA -> setting %d", currentSetting(880, 1352));
+  CHECK(currentSetting(1350, 1352) == 31, "1350 mA -> setting %d", currentSetting(1350, 1352));
+  CHECK(currentSetting(0, 1352) == 0 && currentSetting(5000, 1352) == 31, "current setting stays in 0..31");
+  Settings bad = s; bad.microsteps = 12; bad.runMa = 5000; bad.idleMa = 9000; bad.snapMs = 0; bad.timeoutMs = 60000;
+  CHECK(sanitise(bad), "sanitise reports a change");
+  CHECK(bad.microsteps == 16 && bad.runMa == RUN_MA_MAX && bad.idleMa == RUN_MA_MAX && bad.snapMs == 20 && bad.timeoutMs == TIMEOUT_MS_MAX,
+        "out-of-range settings pulled in: %u %u %u %u %u", bad.microsteps, bad.runMa, bad.idleMa, bad.snapMs, bad.timeoutMs);
+  Settings ok = defaults();
+  CHECK(!sanitise(ok), "defaults are already in range");
+}
+
+static void sqrtCheck() {
+  for (uint32_t v : {0u, 1u, 2u, 3u, 4u, 15u, 16u, 17u, 99u, 100u, 65535u * 65535u, 4294967295u, 1600000000u}) {
+    uint32_t r = isqrt32(v);
+    CHECK((uint64_t)r * r <= v && (uint64_t)(r + 1) * (r + 1) > v, "isqrt32(%u) = %u", v, r);
+  }
+}
+
+// Runs a whole move and checks it the way a motor would feel it.
+static void rampRun(uint32_t steps, uint32_t vmin, uint32_t vmax, uint32_t a, const char* what) {
+  Ramp r; r.begin(steps, vmin, vmax, a);
+  uint32_t prev = 0, peak = 0, n = 0; double worstJump = 0; uint32_t worstAt = 0;
+  while (!r.finished()) {
+    uint32_t v = r.speed();
+    CHECK(v >= r.vMin && v <= r.vMax, "%s: speed %u outside %u..%u at pulse %u", what, v, r.vMin, r.vMax, n);
+    if (n == 0) CHECK(v == r.vMin, "%s: starts at %u, not the start speed %u", what, v, r.vMin);
+    if (n) {
+      // the change in speed between two pulses must be what the acceleration allows over that interval (with rounding room)
+      double dv = std::fabs((double)v - prev), allowed = (double)a / (prev ? prev : 1) * 2.2 + 2;   // up to two pulses' worth where the ramp meets top speed
+      if (dv - allowed > worstJump) { worstJump = dv - allowed; worstAt = n; }
+    }
+    if (v > peak) peak = v;
+    prev = v; r.done++; n++;
+  }
+  CHECK(n == steps, "%s: made %u pulses of %u", what, n, steps);
+  CHECK(worstJump <= 0, "%s: speed jumps %.1f steps/s more than the acceleration allows, at pulse %u", what, worstJump, worstAt);
+  if (steps) CHECK(prev <= r.vMin + (uint32_t)((double)a / r.vMin * 1.6) + 2, "%s: last pulse at %u, start speed is %u", what, prev, r.vMin);
+  if (steps > 2 * r.nRamp + 2) CHECK(peak == r.vMax, "%s: a long move reaches top speed (%u of %u)", what, peak, r.vMax);
+}
+
+static void ramps() {
+  rampRun(0, 640, 12800, 32000, "nothing");
+  rampRun(1, 640, 12800, 32000, "one pulse");
+  rampRun(32, 640, 12800, 32000, "a 5 um step");
+  rampRun(6400, 640, 12800, 32000, "1 mm at 1/16");
+  rampRun(100000, 640, 12800, 32000, "a long run");
+  rampRun(200000, 5120, 40000, 512000, "1/256, at the pulse-rate ceiling");
+  rampRun(5000, 100, 100, 1000, "flat (top speed = start speed)");
+  // absurd inputs must not divide by zero or overflow
+  Ramp z; z.begin(10, 0, 0, 0); CHECK(z.speed() >= 1 && z.intervalUs() <= 1000000, "zero speeds are raised to 1");
+  Ramp big; big.begin(10, 100000, 900000, 4000000000u); CHECK(big.vMax == 65535, "top speed is capped, got %u", big.vMax);
+
+  // STOP half way through a long run: it must end soon, by slowing, not at once
+  Ramp r; r.begin(100000, 640, 12800, 32000);
+  while (r.done < 20000) r.done++;
+  CHECK(r.speed() == 12800, "at top speed before the stop");
+  r.slowToStop();
+  uint32_t left = r.total - r.done, prev = r.speed();
+  CHECK(left > 100 && left <= r.nRamp + 2, "a stop takes %u pulses (the ramp is %u)", left, r.nRamp);
+  while (!r.finished()) { uint32_t v = r.speed(); CHECK(v <= prev, "slowing: %u after %u", v, prev); prev = v; r.done++; }
+  CHECK(prev < 1500, "ends near the start speed, at %u", prev);
+  // a stop during the first pulses of a move ends at once
+  Ramp e; e.begin(100000, 640, 12800, 32000); e.done = 1; e.slowToStop();
+  CHECK(e.total - e.done <= 2, "a stop right at the start leaves %u pulses", e.total - e.done);
+
+  // held up half way: the rest starts again from rest
+  Ramp h; h.begin(10000, 640, 12800, 32000); h.done = 5000; h.restartFromRest();
+  CHECK(h.total == 5000 && h.done == 0 && h.speed() == 640, "restart: %u left, speed %u", h.total, h.speed());
+}
+
+static void jobs() {
+  Settings s = defaults();
+  Job j; j.start = 0; j.end = umToTicks(s, 100.0); j.stepTicks = umToTicks(s, 5.0);
+  shotsFromStep(j, s);
+  CHECK(j.shots == 21, "100 um in 5 um steps is 21 shots, got %u", j.shots);
+  CHECK(shotTicks(j, s, 0) == j.start && shotTicks(j, s, 20) == j.end, "first shot at Start, last at End");
+  int32_t prev = j.start; bool even = true, onGrid = true;
+  for (uint32_t i = 1; i < j.shots; i++) {
+    int32_t p = shotTicks(j, s, i);
+    if (p <= prev) even = false;
+    if (p % grid(s)) onGrid = false;
+    if (std::abs((p - prev) - (int32_t)actualStepTicks(j)) > grid(s)) even = false;
+    prev = p;
+  }
+  CHECK(even, "shots go one way, evenly, within a pulse");
+  CHECK(onGrid, "every shot is on a whole pulse");
+
+  // backwards stacks work the same
+  Job b = j; b.start = j.end; b.end = 0; shotsFromStep(b, s);
+  CHECK(b.shots == 21 && shotTicks(b, s, 0) == b.start && shotTicks(b, s, 20) == 0 && shotTicks(b, s, 1) < b.start, "a stack toward smaller positions");
+
+  // a depth the step does not divide: still one shot at each end, spacing within half a step of what was asked
+  Job o; o.start = 0; o.end = umToTicks(s, 103.0); o.stepTicks = umToTicks(s, 5.0); shotsFromStep(o, s);
+  CHECK(o.shots == 22 || o.shots == 21, "103 um / 5 um gives %u shots", o.shots);
+  CHECK(std::fabs(ticksToUm(s, 1) * actualStepTicks(o) - 5.0) < 0.3, "actual spacing %.3f um", ticksToUm(s, 1) * actualStepTicks(o));
+
+  // Start = End is one shot; more shots than pulses is refused
+  Job z; z.start = z.end = 4096; shotsFromStep(z, s); CHECK(z.shots == 1, "no depth, one shot");
+  Job t; t.start = 0; t.end = 3 * grid(s); stepFromShots(t, s, 50);
+  CHECK(t.shots == 4, "three pulses of depth hold at most 4 shots, got %u", t.shots);
+  stepFromShots(t, s, 1); CHECK(t.shots == 2, "with depth the least is two shots, got %u", t.shots);
+
+  // the shot count sets the step
+  Job c; c.start = 0; c.end = umToTicks(s, 100.0); stepFromShots(c, s, 11);
+  CHECK(c.shots == 11 && c.stepTicks == umToTicks(s, 10.0), "11 shots over 100 um is 10 um steps, got %d ticks", c.stepTicks);
+
+  // the -100 ... +100 buttons on settings
+  Job m = j; Settings ms = s;
+  CHECK(adjust(ms, m, IT_MSTEP, +100) && ms.microsteps == 32, "any + is one notch of microstepping, got %u", ms.microsteps);
+  CHECK(adjust(ms, m, IT_MSTEP, -1) && ms.microsteps == 16, "and any - one notch back");
+  for (int i = 0; i < 20; i++) adjust(ms, m, IT_MSTEP, -1);
+  CHECK(ms.microsteps == 1, "stops at full steps, got %u", ms.microsteps);
+  CHECK(m.stepTicks % grid(ms) == 0 && m.stepTicks >= grid(ms), "the step size follows the coarser grid (%d)", m.stepTicks);
+  ms = s; m = j;
+  CHECK(adjust(ms, m, IT_POWER, +10) && ms.runMa == 930, "power up one notch: %u", ms.runMa);
+  for (int i = 0; i < 40; i++) adjust(ms, m, IT_POWER, +1);
+  CHECK(ms.runMa == RUN_MA_MAX, "power stops at the board's ceiling: %u", ms.runMa);
+  for (int i = 0; i < 40; i++) adjust(ms, m, IT_IDLE, +1);
+  CHECK(ms.idleMa == ms.runMa, "idle never exceeds run: %u", ms.idleMa);
+  CHECK(adjust(ms, m, IT_WAIT, +100) && ms.waitMs == 2500, "wait +100 is one second: %u", ms.waitMs);
+  CHECK(adjust(ms, m, IT_STEP, +10) && m.stepTicks == j.stepTicks + 10 * 16 && m.shots < j.shots, "a bigger step, fewer shots (%u)", m.shots);
+  CHECK(adjust(ms, m, IT_SHOTS, +5), "shots can be set");
+  CHECK(!adjust(ms, m, IT_DEPTH, +1) && !adjust(ms, m, IT_POS, +1), "Depth is read only; Pos is not a setting");
+}
+
+static void sequence() {
+  Settings s = defaults(); s.waitMs = 100; s.snapMs = 30; s.holdMs = 50; s.returnToStart = 1;
+  Job j; j.start = 1600; j.end = 1600 + 4 * 160; j.stepTicks = 160; shotsFromStep(j, s);   // five shots
+  Sequencer q; q.start(j, s);
+  std::vector<int32_t> firedAt; int32_t pos = 0, target = 0; bool busy = false; uint32_t now = 1000, busyUntil = 0;
+  bool finished = false; uint32_t lastFire = 0, fires = 0; int guard = 0;
+  uint32_t arrivedAt = 0;
+  while (!finished && guard++ < 100000) {
+    if (busy && now >= busyUntil) { busy = false; pos = target; arrivedAt = now; }
+    Want w = q.poll(now, busy);
+    if (w.kind == Want::MOVE_TO) {
+      CHECK(!busy, "a move is asked for only when the last has ended");
+      if (fires) CHECK(now - lastFire >= (uint32_t)s.snapMs + s.holdMs, "moved %u ms after the shot; snap + hold is %u", now - lastFire, s.snapMs + s.holdMs);
+      target = w.ticks; busy = true; busyUntil = now + 40;
+    } else if (w.kind == Want::FIRE) {
+      CHECK(!busy, "never fires while moving");
+      CHECK(now - arrivedAt >= s.waitMs, "fired %u ms after arriving; the wait is %u", now - arrivedAt, s.waitMs);
+      CHECK(w.ms == s.snapMs, "shutter held for the snap time");
+      firedAt.push_back(pos); lastFire = now; fires++;
+    } else if (w.kind == Want::FINISHED) finished = true;
+    now += 1;
+  }
+  CHECK(finished, "the stack ends");
+  CHECK(fires == 5 && q.shot == 5, "five shots taken, got %u", fires);
+  for (size_t i = 0; i < firedAt.size(); i++) CHECK(firedAt[i] == shotTicks(j, s, (uint32_t)i), "shot %zu at %d, wanted %d", i, firedAt[i], shotTicks(j, s, (uint32_t)i));
+  CHECK(pos == j.start, "it went back to Start (at %d)", pos);
+  CHECK(!q.running(), "and is idle");
+
+  // no return: ends at End
+  s.returnToStart = 0; q.start(j, s); busy = false; pos = 0; finished = false; guard = 0; now = 5000;
+  while (!finished && guard++ < 100000) {
+    if (busy && now >= busyUntil) { busy = false; pos = target; }
+    Want w = q.poll(now, busy);
+    if (w.kind == Want::MOVE_TO) { target = w.ticks; busy = true; busyUntil = now + 40; }
+    else if (w.kind == Want::FINISHED) finished = true;
+    now++;
+  }
+  CHECK(finished && pos == j.end, "without the return it ends at End (at %d)", pos);
+
+  // one shot, no depth
+  Job one; one.start = one.end = 320; shotsFromStep(one, s); q.start(one, s); finished = false; guard = 0; fires = 0; busy = false;
+  while (!finished && guard++ < 100000) {
+    if (busy && now >= busyUntil) busy = false;
+    Want w = q.poll(now, busy);
+    if (w.kind == Want::MOVE_TO) { busy = true; busyUntil = now + 5; }
+    if (w.kind == Want::FIRE) fires++;
+    if (w.kind == Want::FINISHED) finished = true;
+    now++;
+  }
+  CHECK(finished && fires == 1, "a single shot stack fires once (%u)", fires);
+
+  // abort in the middle
+  q.start(j, s); q.poll(now, false); q.abort();
+  CHECK(!q.running() && q.poll(now + 10, false).kind == Want::NOTHING, "abort stops it asking for anything");
+
+  // the millisecond clock wrapping round does not hang a wait
+  Settings ws = s; ws.waitMs = 100; q.start(one, ws); now = 0xFFFFFFC0u; finished = false; guard = 0; busy = false;
+  while (!finished && guard++ < 2000) { Want w = q.poll(now, false); if (w.kind == Want::FINISHED) finished = true; now++; }
+  CHECK(finished, "a stack that crosses the clock's wrap-round still ends");
+}
+
+static void names() {
+  for (uint8_t a = 0; a < ACT_COUNT; a++) CHECK(actionName(a)[0] != '?', "action %u has a name", a);
+  for (uint8_t i = 0; i < IT_COUNT; i++) CHECK(itemName(i)[0] != '?', "item %u has a name", i);
+  CHECK(IT_COUNT == ITEMS_PER_PAGE * PAGES, "three full pages of settings");
+}
+
+int main() {
+  units(); sqrtCheck(); ramps(); jobs(); sequence(); names();
+  printf("%d checks, %d failed\n", checks, failures);
+  return failures ? 1 : 0;
+}

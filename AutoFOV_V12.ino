@@ -34,6 +34,11 @@
 #include <esp_app_desc.h>  // V12.5.x: esp_app_get_elf_sha256() — flag a crash from a different build
 #include <LittleFS.h>
 #include <ArduinoJson.h>
+#include <esp_flash.h>     // the real size of the flash chip: one of the two things the Feather is told apart by
+#include <esp_timer.h>     // the shutter pulse's one-shot timer, and microsecond stamps in the carrier tab's interrupts
+#include <driver/gpio.h>
+#include "soc/gpio_struct.h"
+#include "carrier_core.h"  // the all-in-one board: its types, and the rail's arithmetic (tested on a computer)
 
 #include <IRremoteESP8266.h>   // patched3: IR LED transmit for the MJKZZ remote
 #include <IRsend.h>   // build_opt.h (sketch root) sets -D_IR_ENABLE_DEFAULT_=false -DSEND_NEC=true:
@@ -275,10 +280,41 @@ inline uint16_t themedText(uint16_t orig) {
 }
 
 // --- Hardware Pins ---
-const int CAMERA_TRIGGER_PIN = A4;
-const int TOUCH_INT_PIN = 11; 
-#define LITE_PIN A2
-#define TRIGGER_LED_PIN  A3    // V17: LED that lights with the shutter trigger indicator
+// The same firmware runs on the hand-wired instrument and on the all-in-one
+// board (hardware/carrier-sideways), on either Feather. boardDetect() (carrier
+// tab) works out which at the top of setup() and fills in g_pins. Until then
+// g_pins holds the hand-wired Adafruit Feather's numbers, which is what every
+// pin was before this became a table.
+BoardPins g_pins = {
+  /* sda, scl, sck, mosi, miso        */ SDA, SCL, SCK, MOSI, MISO,
+  /* tftCs, tftDc, tftRst, lite, touch */ 9, 10, 6, A2, 11,
+  /* trigLed, camTrig, irLed           */ A3, A4, 12,
+  /* step, dir, drvEn, drvRx, drvTx    */ -1, -1, -1, -1, -1,
+  /* shutter, limitA, limitB, vmSense  */ -1, -1, -1, -1,
+  /* ledBlue, ledRed, irRx, qtOff      */ -1, -1, -1, -1,
+  /* featherLed, its power, antenna    */ 33, 21, -1 };
+BoardInfo g_board = {};
+#define CAMERA_TRIGGER_PIN (g_pins.camTrig)   // hand-wired only (-1 on the all-in-one board)
+#define TOUCH_INT_PIN      (g_pins.touchInt)
+#define LITE_PIN           (g_pins.lite)
+#define TRIGGER_LED_PIN    (g_pins.trigLed)   // hand-wired only. On the all-in-one board that position is the SHUTTER line.
+// The carrier tab's entry points (AutoFOV_V12_carrier.ino).
+void boardDetect();
+bool boardIsCarrier();
+void carrierSetup();
+void carrierLoop();
+void carrierIrButton(int idx);
+void carrierCommand(const char* val);
+void carrierJson(String& out);
+bool carrierShutterHigh();
+void railStop();
+bool railStartStack();
+bool railStackRunning();
+void railDrawScreen();
+bool railHandleTouch(int x, int y);
+// The trigger LED is wired LED-to-pin with no resistor and dimmed by PWM. It
+// must never be written on the all-in-one board, where that pin fires the camera.
+inline void trigLedWrite(int v) { if (g_pins.trigLed >= 0) analogWrite(g_pins.trigLed, v); }
 
 // patched3: IR remote emulation — the device drives an IR LED (GPIO 12, via a
 // 100 Ω series resistor) to send the MJKZZ stacking-controller's NEC remote
@@ -1782,15 +1818,23 @@ const uint32_t IR_STOP_BURST_GAP_MS = 400;   // 5 frames span 1.6 s
 uint8_t  irStopBurstLeft   = 0;
 uint32_t irStopBurstNextMs = 0;
 void irSendStop() {
+  if (boardIsCarrier()) { railStop(); return; }          // the all-in-one board is the controller: nothing to send
   irLed.sendNEC(IR_MJKZZ_STOP);
   mjkzzStackActive  = false;
   irStopBurstLeft   = IR_STOP_BURST - 1;
   irStopBurstNextMs = millis() + IR_STOP_BURST_GAP_MS;
 }
 void irSendStart() {
+  if (boardIsCarrier()) { railStartStack(); return; }
   irStopBurstLeft = 0;                       // don't let a late STOP frame follow the START
   irLed.sendNEC(IR_MJKZZ_START);
   mjkzzStackActive = true;                   // web buttons sync via telemetry
+}
+// UP (2), DOWN (3) or CAPTURE (4): sent to the MJKZZ by infrared, or done
+// directly on the all-in-one board.
+void irSendButton(int idx) {
+  if (boardIsCarrier()) { carrierIrButton(idx); return; }
+  if (idx >= 2 && idx <= 4) irLed.sendNEC(irCodes[idx]);
 }
 
 // V12.3: name of the calibration shown on the CAL_SUCCESS screen. Set by a
@@ -2986,9 +3030,9 @@ void fireTriggerLed(bool on) {
   // on=false: trigger ended → LED off
   // ledEnabled=false: always off
   if (!ledEnabled || !on) {
-    analogWrite(TRIGGER_LED_PIN, 255);             // active-low: off
+    trigLedWrite(255);             // active-low: off
   } else {
-    analogWrite(TRIGGER_LED_PIN, 255 - currentLedDuty); // active-low: on
+    trigLedWrite(255 - currentLedDuty); // active-low: on
   }
 }
 
@@ -3125,9 +3169,9 @@ void handleBrightnessSettingsTouch(TS_Point p, int adj) {
     // When enabled, light LED at current duty so user sees immediate feedback
     // When disabled, ensure LED is off
     if (ledEnabled) {
-      analogWrite(TRIGGER_LED_PIN, 255 - currentLedDuty);  // active-low: on
+      trigLedWrite(255 - currentLedDuty);  // active-low: on
     } else {
-      analogWrite(TRIGGER_LED_PIN, 255);                    // active-low: off
+      trigLedWrite(255);                    // active-low: off
     }
     refreshBrightnessSettingsValues(false);
     return;
@@ -3205,18 +3249,23 @@ static void irFlashSend(int idx) {
   irButtons[idx]->draw(tft, nullptr, COLOR_GREENYELLOW, TFT_BLACK);
   if      (idx == 0) irSendStart();
   else if (idx == 1) irSendStop();               // a burst — loop() sends the rest
-  else               irLed.sendNEC(irCodes[idx]);
+  else               irSendButton(idx);
   delay(120);
   irButtons[idx]->draw(tft);
 }
 
 void drawIrControlUI() {
+  if (boardIsCarrier()) { railDrawScreen(); return; }    // the rail's own menu takes this screen's place
   tft.fillScreen(THEME_BG);
   drawLeftBoxedText("IR REMOTE", 5, 5, COLOR_PURPLE);
   for (int i = 0; i < 6; i++) irButtons[i]->draw(tft);
 }
 
 void handleIrControlTouch(TS_Point p) {
+  if (boardIsCarrier()) {
+    if (!railHandleTouch(p.x, p.y)) { currentMode = BRIGHTNESS_SETTINGS; drawBrightnessSettingsUI(); }
+    return;
+  }
   for (int i = 0; i < 5; i++) {
     if (irButtons[i]->contains(p.x, p.y)) { irFlashSend(i); return; }
   }
@@ -4806,17 +4855,18 @@ void redrawCurrentScreen() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void recoverI2CBus() {
-  pinMode(SCL, OUTPUT); pinMode(SDA, INPUT_PULLUP);
+  const int scl = g_pins.scl, sda = g_pins.sda;          // (shadow the board package's SCL / SDA: this Feather's may differ)
+  pinMode(scl, OUTPUT); pinMode(sda, INPUT_PULLUP);
   for (int i = 0; i < 9; i++) {
-    digitalWrite(SCL, HIGH); delayMicroseconds(5);
-    if (digitalRead(SDA) == HIGH) break;
-    digitalWrite(SCL, LOW); delayMicroseconds(5);
+    digitalWrite(scl, HIGH); delayMicroseconds(5);
+    if (digitalRead(sda) == HIGH) break;
+    digitalWrite(scl, LOW); delayMicroseconds(5);
   }
-  digitalWrite(SCL, LOW); delayMicroseconds(5);
-  pinMode(SDA, OUTPUT); digitalWrite(SDA, LOW); delayMicroseconds(5);
-  digitalWrite(SCL, HIGH); delayMicroseconds(5);
-  digitalWrite(SDA, HIGH); delayMicroseconds(5);
-  pinMode(SCL, INPUT); pinMode(SDA, INPUT);
+  digitalWrite(scl, LOW); delayMicroseconds(5);
+  pinMode(sda, OUTPUT); digitalWrite(sda, LOW); delayMicroseconds(5);
+  digitalWrite(scl, HIGH); delayMicroseconds(5);
+  digitalWrite(sda, HIGH); delayMicroseconds(5);
+  pinMode(scl, INPUT); pinMode(sda, INPUT);
 }
 
 volatile bool touchDetected = false;
@@ -6230,6 +6280,10 @@ void setup() {
   // unattended boot (no host has the port open) doesn't wait at all.
   { uint32_t t0 = millis(); while (!Serial && millis() - t0 < 3000) delay(10); }
 
+  // Which Feather this is and how it is wired, before any pin is used. On the
+  // hand-wired instrument this leaves every pin as it has always been.
+  boardDetect();
+
   // ─── V12.5: field-resilience early block (boot-loop rollback + diagnostics) ──
   // Runs FIRST, before wifiSetup()/peripherals, so a rollback restart wastes no
   // init. NVS is available this early (the core mounts it before setup()).
@@ -6364,6 +6418,15 @@ void setup() {
   // comes up at the high frequency.
   analogWriteFrequency(LITE_PIN, 20000);
   analogWrite(LITE_PIN, Config::DEFAULT_BRIGHTNESS);
+  // The display object was built with the hand-wired pins before setup() ran.
+  // If this board's differ, build it again in place with the right ones.
+  if (g_pins.tftCs != TFT_CS || g_pins.tftDc != TFT_DC || g_pins.tftRst != TFT_RST) {
+    tft.~Adafruit_ILI9341();
+    new (&tft) Adafruit_ILI9341(g_pins.tftCs, g_pins.tftDc, g_pins.tftRst);
+  }
+  // On the all-in-one board the SPI "data in" position is the red LED, so SPI
+  // is started without it (left to the display library it would claim the pin).
+  if (boardIsCarrier()) SPI.begin(g_pins.sck, -1, g_pins.mosi, -1);
   Serial.println("[BOOT] tft.begin()...");
   tft.begin();
   tft.setSPISpeed(70000000);
@@ -6577,7 +6640,7 @@ void setup() {
   analogWrite(LITE_PIN, currentBrightness);
 
   recoverI2CBus();
-  Wire.begin();
+  Wire.begin(g_pins.sda, g_pins.scl);
   Wire.setClock(400000); 
   i2cMutex = xSemaphoreCreateMutex();
 
@@ -6636,11 +6699,14 @@ void setup() {
   if (imuPresent && vibReady)
     xTaskCreatePinnedToCore(vibTask, "VibTask", 8192, NULL, 1, &vibTaskHandle, 0);
 
-  pinMode(CAMERA_TRIGGER_PIN, INPUT_PULLUP);
   pinMode(TOUCH_INT_PIN, INPUT_PULLUP);
-  pinMode(TRIGGER_LED_PIN, OUTPUT);         // V17b: trigger LED (active-low: HIGH=off)
-  digitalWrite(TRIGGER_LED_PIN, HIGH);       // V17b: LED off at boot
-  irLed.begin();                             // patched3: IR LED transmitter (GPIO 12)
+  if (!boardIsCarrier()) {
+    pinMode(CAMERA_TRIGGER_PIN, INPUT_PULLUP);
+    pinMode(TRIGGER_LED_PIN, OUTPUT);         // V17b: trigger LED (active-low: HIGH=off)
+    digitalWrite(TRIGGER_LED_PIN, HIGH);       // V17b: LED off at boot
+    irLed.begin();                             // patched3: IR LED transmitter (GPIO 12)
+  }
+  carrierSetup();                              // the all-in-one board's motor driver, remote receiver and start-up checks
   attachInterrupt(digitalPinToInterrupt(TOUCH_INT_PIN), touchISR, FALLING);
   
   lastActivityTime = millis();
@@ -6838,7 +6904,7 @@ static void vibTestTick() {
   if (!vibTestAwait && (int32_t)(now - vibTestNextFireMs) >= 0 &&
       (vibTestTarget == 0 || vibTestFired < vibTestTarget) &&
       vibTestShotCount.load(std::memory_order_relaxed) < VIBTEST_MAX_SHOTS) {
-    irLed.sendNEC(IR_MJKZZ_CAPTURE);                     // shutter-only capture
+    irSendButton(4);                                     // shutter-only capture
     vibTestFired++;
     vibTestFireMs    = now;
     vibTestSeqAtFire = vibSettleSeq.load(std::memory_order_acquire);
@@ -7322,6 +7388,8 @@ void loop() {
     }
   }
 
+  carrierLoop();   // the rail: remote, stack sequence, driver health, LEDs (nothing on the hand-wired instrument)
+
   // Rest of a STOP burst (see irSendStop).
   if (irStopBurstLeft && (int32_t)(millis() - irStopBurstNextMs) >= 0) {
     irLed.sendNEC(IR_MJKZZ_STOP);
@@ -7334,7 +7402,9 @@ void loop() {
   // patched3: lastCircleState was renamed and promoted to file-scope as
   // `shutterActive` so the wifi tab can include it in fast telemetry.
 
-  bool rawState = (digitalRead(CAMERA_TRIGGER_PIN) == LOW);
+  // On the all-in-one board the firmware fires the camera itself, so the
+  // watcher below follows its own shutter line in place of the optocoupler.
+  bool rawState = boardIsCarrier() ? carrierShutterHigh() : (digitalRead(CAMERA_TRIGGER_PIN) == LOW);
 
   if (rawState) {
     if (!isCurrentlyLow) {
@@ -7408,6 +7478,10 @@ void loop() {
     lastPulseTime = millis();
     registerActivity();
   }
+
+  // On the all-in-one board the firmware knows a stack is still running, so a
+  // long wait or exposure between pictures is not mistaken for its end.
+  if (isSequenceActive && boardIsCarrier() && railStackRunning()) lastPulseTime = millis();
 
   if (isSequenceActive && ((unsigned long)(millis() - lastPulseTime) >= SILENCE_DURATION)) {
     mjkzzStackActive = false;   // V12.3: pulses stopped → stack ended; sync web buttons
