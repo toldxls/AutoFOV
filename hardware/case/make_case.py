@@ -113,7 +113,11 @@ TONGUE_T, TONGUE_H, LAP_GAP = 1.9, 3.0, 0.15    # and the air round the tongue i
 CATCH = 0.8                 # how far the rib stands out of the panel, which is how far the panel has to spring
 CATCH_LEN = 20.0            # the rib's length along the wall
 CATCH_Z = (0.5, 1.6, 2.7)   # the rib, measured into the tub from its rim: where it starts, its tip, where it ends
-PANEL_W, PANEL_T, PANEL_H = 44.0, 1.6, 13.0     # the springy panel: its width, its thickness, how far it runs before thickening again
+PANEL_W, PANEL_T = 44.0, 1.6                    # the springy panel: its width and its thickness
+# How far it runs before thickening again. It thickens along a slope as tall as the step is deep,
+# and that slope has to end 0.2 mm short of the back wall: run into it, it would leave a sharp
+# notch at the root of the part that bends. (At 13.0 it did, once the case was made slimmer.)
+PANEL_H = round(Z_BACK_IN - (WALL - PANEL_T) - 0.2, 2)
 LIP_T, LIP_H = WALL - PANEL_T - LAP_GAP, 3.6    # the bezel's lip: 2.25 mm thick (1.5 mm left behind the groove), and how far it stands up
 
 # The connector bay: the left wall is thinned to this where the sockets are, so that the two
@@ -122,6 +126,7 @@ LIP_T, LIP_H = WALL - PANEL_T - LAP_GAP, 3.6    # the bezel's lip: 2.25 mm thick
 BAY_WALL = 1.5
 BAY_Z = (-3.2, 6.9)
 BAY_JACK_TOP = 8.5          # higher round the two jacks, for a plug body up to 12 mm across
+PLUG_JACK = 12.0            # the widest 3.5 mm plug body that has to seat on either jack (check() tries it)
 PLUG_USB = (13.2, 7.8)      # room for a USB-C plug's moulded body (12.35 x 6.5 at most by the standard): width, height
 
 # The four screws: M2.5 x 12 pan head, in ordinary (magnetic) steel, not stainless, because the
@@ -358,20 +363,36 @@ for (a1, a2, atop), (b1, b2, btop) in zip(openings, openings[1:]):
 BAY_Y = (min([QT[2] - 2.5] + [(j[2] + j[3]) / 2 - 6.2 for j in (LIMIT, CAM)] + [IR[2] - 1.5, my - 8.0]),
          max([uy + PLUG_USB[0] / 2 + 1.5, QT[3] + 2.5, my + 8.0] + [(j[2] + j[3]) / 2 + 6.2 for j in (LIMIT, CAM)]))
 bay = box(X_OUT_L - 1, BAY_Y[0], X_BAY, BAY_Y[1], BAY_Z[0], BAY_Z[1])
-for j in (LIMIT, CAM):
-    jy = (j[2] + j[3]) / 2
-    bay += box(X_OUT_L - 1, jy - 6.2, X_BAY, jy + 6.2, BAY_Z[0], BAY_JACK_TOP)
+# Higher round the two jacks. Where the two raised parts come within 1.6 mm of each other they are
+# made one: the strip between them would be a fin a fraction of a millimetre thick.
+JACK_Y = sorted((j[2] + j[3]) / 2 for j in (LIMIT, CAM))
+raised = []
+for jy in JACK_Y:
+    if raised and jy - 6.2 - raised[-1][1] < 1.6:
+        raised[-1][1] = jy + 6.2
+    else:
+        raised.append([jy - 6.2, jy + 6.2])
+for y1, y2 in raised:
+    bay += box(X_OUT_L - 1, y1, X_BAY, y2, BAY_Z[0], BAY_JACK_TOP)
 if beam_fits and under:
     # The bay stops where the beam starts, from the window's far side as far as the next big notch
     # (the pier between the infrared receiver and the motor socket stays whole too). Where the beam
     # stands over the infrared receiver its lower outer edge is cut back at 45 degrees, so that the
     # receiver still sees upward.
-    zone = (FEATHER_Y - PLUG_USB[0] / 2 - 0.4, max(FEATHER_Y + PLUG_USB[0] / 2 + 0.4, min(my - 6.55, FEATHER_Y + PLUG_USB[0] / 2 + 9)))
+    # (It starts exactly at the window's edge. Starting a little outside it left a fin 0.4 mm thick
+    # standing beside the window.)
+    zone = (FEATHER_Y - PLUG_USB[0] / 2, max(FEATHER_Y + PLUG_USB[0] / 2 + 0.4, min(my - 6.55, FEATHER_Y + PLUG_USB[0] / 2 + 9)))
     bay -= box(-99, zone[0], 99, zone[1], beam_low, 99)
     if IR[3] > zone[0] and IR[2] < zone[1]:
         rise = X_BAY - X_OUT_L
         left_cuts.append(funnel(box(X_BAY - 0.01, IR[2] + 0.1, X_BAY, IR[3] - 0.1, beam_low - 0.01, beam_low),
                                 box(X_OUT_L - 0.5, IR[2] + 0.1, X_OUT_L, IR[3] - 0.1, beam_low - 0.01, beam_low + rise)))
+# A plug's body is round, and it needs its room all the way round the jack: under the rim, where the
+# bay stops, and at the end of the beam, which otherwise stands in a 12 mm plug's way and stops it
+# 2.5 mm short of seated. So the bay is rounded out about each jack to the plug's size, after
+# everything else, and the beam's end is left with a rounded bite out of its outer part.
+for jy in JACK_Y:
+    bay += rod_x(X_OUT_L - 1, X_BAY, jy, 2.5, PLUG_JACK / 2 + 0.2)
 
 # ---- the right edge
 sy = (SW[2] + SW[3]) / 2
@@ -496,6 +517,11 @@ def bezel():
     add = [body]
     z_head = Z_SCREEN_FACE - SCREW_HEAD[1]                      # the top of a screw's head
     z_boss = z_head - MAGNET_AIR
+    if MAGNETS:
+        skin = (z_boss - MAGNET[1] - MAGNET_FIT) - Z_FRONT      # what is left of the front plate under a magnet's pocket
+        if skin < 1.2:
+            sys.exit(f"a {MAGNET[1]:g} mm magnet leaves only {skin:.1f} mm of front plate under its pocket: "
+                     f"use a thinner magnet or a thicker BEZEL_T")
     for hx, hy in HOLES if MAGNETS else ():
         add.append(rod_z(hx, hy, Z_BEZEL_IN - EPS, z_boss, MAGNET[0] / 2 + 1.4))
     part = together(add) + (catch_lip - catch_groove)
@@ -630,6 +656,13 @@ def check(tub, front, asm):
                 continue
             if v > 0.05:
                 problems.append(f"the {shell_name} cuts into the {name.replace('_', ' ')} by {v:.2f} mm3")
+    # A 3.5 mm plug with a body PLUG_JACK across, pushed fully home on each jack (its body stands on
+    # the bay's floor), must meet neither shell.
+    for name, j in (("limit", LIMIT), ("camera", CAM)):
+        plug = rod_x(X_OUT_L - 15, X_BAY - 0.05, (j[2] + j[3]) / 2, 2.5, PLUG_JACK / 2)
+        v = overlap(tub, plug) + overlap(front, plug)
+        if v > 0.05:
+            problems.append(f"a {PLUG_JACK:g} mm plug body cannot seat on the {name} jack: it meets {v:.2f} mm3 of the case")
     # Going together: everything that stands on the board enters the tub from the front, part by part.
     for p in D["parts"]:
         path = lowered_in(p["shapes"], p["x"], p["y"], p["rot"])

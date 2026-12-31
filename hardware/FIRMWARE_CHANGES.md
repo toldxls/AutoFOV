@@ -43,9 +43,11 @@ serial monitor prints the same at start-up as `[BOARD] ...`.
   charger in. To force it either way: the dashboard command
   `{"rail":"wiring:carrier"}`, `wiring:hand` or `wiring:auto`, then restart.
 - The firmware is built for the Adafruit Feather. On a FeatherS3[D] the
-  Adafruit start-up code drives GPIO 7 and 21 high for a few milliseconds
-  before the firmware lets go of them. GPIO 7 is the touch panel's line there;
-  it only matters if a finger is on the screen in that instant.
+  Adafruit start-up code drives GPIO 7 and 21 high until the firmware lets go
+  of them, which it does first thing (about a third of a second after power
+  comes on). GPIO 7 is the touch panel's line there; it only matters if a
+  finger is on the screen in that moment, as it is when the board is woken
+  from sleep by a touch.
 - The FeatherS31[D] is a different chip and would need its own build. Not done.
 
 ## Pins
@@ -118,8 +120,8 @@ travel is pressed.
   picture is taken at Start and one at End with the rest spread evenly
   between. Changing Step changes Shots and the other way round.
 - **Microstepping** full to 1/256 (the MJKZZ stops at 1/128). **Power** and
-  **Idle** are RMS current, 125 to 1350 mA in 50 mA notches; the board's
-  ceiling is 1350 mA. **Pitch**, **steps per turn**, **backlash** (in 1/128
+  **Idle** are RMS current in 50 mA notches: Power from 125 to 1350 mA (the
+  board's ceiling), Idle from 0 up to whatever Power is set to. **Pitch**, **steps per turn**, **backlash** (in 1/128
   steps, as the MJKZZ counts it; taken up on every change of direction).
 - **Wait, Snap, Hold, T.Out** as on its TIME menu. For each picture: move,
   Wait, hold the shutter contact for Snap, stay still for Hold, move on.
@@ -148,7 +150,7 @@ travel is pressed.
   figure on the MJKZZ is a peak". Raise it only if the rail skips steps.
 - **On a weak charger the motor current is held down**, so the input fuse is
   not asked for more than it carries: all of the Power setting from 12 V up,
-  no more than 600 mA at 9 V, and evenly between (975 mA at 10.5 V, say). The
+  no more than 600 mA at 9 V, and evenly between (950 mA at 10.5 V, say). The
   RAIL panel says when it is doing this.
 - **"Stack done" comes from the stack itself.** The dashboard's notice, the
   phone push and the vibration report fire when the last picture's Hold is
@@ -170,6 +172,13 @@ The other fifteen buttons are not set. Two ways to set them:
 2. Type the codes into `irDefaultCodes()` at the top of
    `AutoFOV_V12_carrier.ino`. The RAIL panel shows the last code received.
 
+Only the rail's own remote is obeyed: a code is acted on when it comes from
+the remote's address (0, the MJKZZ's, until a button is taught, and then
+whatever address that remote sends). The same code from a television's remote
+gets two blue winks and nothing else. Teaching gives up after twenty seconds,
+and STOP pressed while another button is being taught stops the rail and
+calls the teaching off.
+
 ## The REMOTE panel and the RM4 mini
 
 The dashboard has a REMOTE panel with the MJKZZ remote's twenty buttons, laid
@@ -179,9 +188,12 @@ out for a phone. What a press does depends on the instrument:
   remote. Nothing is sent by infrared.
 - **On the hand-wired instrument** it sends that button's code to the MJKZZ
   controller. The code can go out through the instrument's own infrared LED,
-  through a Broadlink RM4 mini on the same WiFi, or both; pick which on the
-  panel ("route"). If the RM4 is chosen and doesn't take a code, the LED sends
-  it instead.
+  or through a Broadlink RM4 mini on the same WiFi; pick which on the panel
+  ("Send with"). If the RM4 is chosen and doesn't take a code, the LED sends
+  it instead, and an RM4 that has stopped answering is left alone for twenty
+  seconds so that nothing waits on it. The third choice sends STOP by both
+  (the LED first); every other code still goes out once, because the
+  controller would take the same code from two senders as two presses.
 
 Both use one table of codes (kept on the device), so a button taught once is
 known to both. On the hand-wired instrument, teaching goes through the RM4's
@@ -237,9 +249,11 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
    then a list of checks, most of them failing because nothing is connected.
    That proves the detection and that this build boots on that Feather at all.
 2. **On the board, charger plugged in, no motor.** The screen should come up
-   the right way round. Every check should pass except "Driver enable line",
-   which should say the RUN link is open. If the picture is unstable, lower
-   the SPI clock before suspecting the board.
+   the right way round. Every check should pass, "Driver enable line" with
+   "off, as asked": the firmware can't tell that the RUN link is open until it
+   asks the driver on, which it first does at a move (step 5, where that check
+   should turn to a warning that says the link is open). If the picture is
+   unstable, lower the SPI clock before suspecting the board.
 3. **Supply and charger:** the RAIL panel should show about 15 V and what the
    charger offered. Try a charger with no 15 V: it should step down to 12 or
    9 V by itself (what the charger chip does there is not in its datasheet).
@@ -284,7 +298,8 @@ The USB recovery page now has a second button for the FeatherS3[D], with the
 - Step pulses come from one timer interrupt on Core 1, and that interrupt is
   held up while the chip writes its flash. A late interrupt restarts the
   speed ramp from rest so the motor is not kicked back to speed, and the
-  rail's own settings are only saved while it is still. Other flash writes
+  rail's own settings are only saved while it is still (SAVE pressed during a
+  move is kept until it stops). Other flash writes
   (the trend checkpoint, calibration saves) can still land mid-move; the
   RAIL panel's JSON counts them as `heldUp`.
 - Never use the driver's own motion generator (`VACTUAL`): the limit

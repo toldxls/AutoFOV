@@ -32,7 +32,7 @@ static char        rmName[24] = "";
 static bool        rmLocked = false;
 static int16_t     rmLastErr = 0;
 static uint8_t     irRoute = 0;           // 0 the board's own LED, 1 the RM4, 2 both
-static char        rmNote[80] = "";
+static char        rmNote[128] = "";
 static uint32_t    rmSent = 0, rmFailed = 0;
 
 struct RmFound { bl::Session ses; uint32_t ip; char name[24]; bool locked; };
@@ -50,7 +50,7 @@ struct RmSnap {
   uint32_t ip, sent, failed;
   uint16_t type;
   uint8_t  mac[6];
-  char     name[24], note[80];
+  char     name[24], note[128];
   struct { uint32_t ip; uint16_t type; uint8_t mac[6]; bool locked; char name[24]; } found[4];
   uint16_t codes[rail::ACT_COUNT];
 };
@@ -77,12 +77,18 @@ static bool rmNetUp() {
   if (!rmUdpUp) rmUdpUp = rmUdp.begin(0) != 0;
   return rmUdpUp;
 }
+// Throws away whatever has arrived. clear() matters: the UDP class keeps a
+// packet until every byte of it has been read and takes no other meanwhile, so
+// one longer than the buffer it was read into would otherwise sit there for
+// good and nothing more would ever be heard.
 static void rmDrain() {
-  uint8_t junk[64];
-  while (rmUdp.parsePacket() > 0) while (rmUdp.available()) rmUdp.read(junk, sizeof junk);
+  rmUdp.clear();
+  while (rmUdp.parsePacket() > 0) rmUdp.clear();
 }
 
 // Sends a packet to the RM4 in use and waits for its answer. One retry.
+// Only an answer from the RM4's own address counts: anything else on the
+// network that sends to this socket is thrown away.
 static bool rmExchange(const uint8_t* req, size_t n, uint8_t* resp, size_t cap, size_t& got, uint32_t timeoutMs) {
   if (!rmNetUp()) return false;
   for (int attempt = 0; attempt < 2; attempt++) {
@@ -93,8 +99,10 @@ static bool rmExchange(const uint8_t* req, size_t n, uint8_t* resp, size_t cap, 
     const uint32_t t0 = millis();
     while ((uint32_t)(millis() - t0) < timeoutMs) {
       if (rmUdp.parsePacket() > 0) {
+        const bool fromRm = rmUdp.remoteIP() == rmIp;
         const int len = rmUdp.read(resp, cap);
-        if (len > 0) { got = (size_t)len; return true; }
+        rmUdp.clear();                                   // the rest of a packet longer than the buffer
+        if (fromRm && len > 0) { got = (size_t)len; return true; }
       }
       delay(2);
     }
@@ -151,13 +159,15 @@ static void rmFind() {
   const uint32_t t0 = millis();
   while ((uint32_t)(millis() - t0) < 750) {
     if (rmUdp.parsePacket() > 0) {
+      const uint32_t from = (uint32_t)rmUdp.remoteIP();
       const int len = rmUdp.read(r, sizeof r);
+      rmUdp.clear();
       RmFound f;
-      if (len > 0 && rmFoundCount < 4 && bl::parseHello(r, (size_t)len, f.ses, f.name, sizeof f.name, f.locked)) {
-        f.ip = (uint32_t)rmUdp.remoteIP();
+      if (len > 0 && bl::parseHello(r, (size_t)len, f.ses, f.name, sizeof f.name, f.locked)) {
+        f.ip = from;
         bool seen = false;
         for (uint8_t i = 0; i < rmFoundCount; i++) if (!memcmp(rmFound[i].ses.mac, f.ses.mac, 6)) seen = true;
-        if (!seen) rmFound[rmFoundCount++] = f;
+        if (!seen && rmFoundCount < 4) rmFound[rmFoundCount++] = f;   // the list holds four; the one in use is refreshed even past that
         if (rmChosen && !memcmp(f.ses.mac, rmSes.mac, 6)) {
           if ((uint32_t)rmIp != f.ip) { rmIp = IPAddress(f.ip); rmSavePrefs(); }
           rmLocked = f.locked;
@@ -183,8 +193,23 @@ static void rmUse(uint8_t index) {
   else rmSay("Using \"%s\".", rmName);
 }
 
-// Signs in to the RM4 in use. If it doesn't answer where it was last seen, looks for it once.
-static bool rmSignIn() {
+// An RM4 that has stopped answering is left alone for a while, so that codes
+// go straight to the board's own LED in the meantime. Without this every code
+// waited two and a half seconds on the RM4 first, and a handful of queued
+// presses held loop() up for longer than its watchdog allows.
+static const uint32_t RM_REST_MS = 20000;
+static uint32_t rmRestUntilMs = 0;        // 0 = not resting
+static bool rmResting() {
+  if (rmRestUntilMs && (int32_t)(millis() - rmRestUntilMs) >= 0) rmRestUntilMs = 0;
+  return rmRestUntilMs != 0;
+}
+static void rmRest() { rmRestUntilMs = (millis() + RM_REST_MS) | 1; }
+
+// Signs in to the RM4 in use. lookForIt: if it doesn't answer where it was last
+// seen, look for it on the network once (its address may have changed). That
+// takes most of a second more, so it is only asked for from the panel's own
+// buttons, never on the way to sending a code.
+static bool rmSignIn(bool lookForIt) {
   if (!rmChosen) { rmSay("No RM4 has been picked yet."); return false; }
   uint8_t req[bl::HEADER + bl::AUTH_PAYLOAD + 16], resp[160];
   size_t got = 0;
@@ -192,16 +217,20 @@ static bool rmSignIn() {
     const size_t n = bl::buildAuth(rmSes, req, sizeof req, rmAes);
     if (n && rmExchange(req, n, resp, sizeof resp, got, 450)) {
       int16_t err = 0;
-      if (bl::parseAuth(rmSes, resp, got, err, rmAes)) { rmLastErr = 0; rmLocked = false; return true; }
-      rmLastErr = err;
+      if (bl::parseAuth(rmSes, resp, got, err, rmAes)) { rmLastErr = 0; rmLocked = false; rmRestUntilMs = 0; return true; }
+      // A reply that is too short or damaged leaves err at 0: that is not an answer.
+      rmLastErr = err ? err : -4001;
       if (err == -1) { rmLocked = true; rmSay("\"%s\" refused the sign-in: it is locked. Turn Lock device off in the Broadlink app.", rmName); }
+      else if (err == 0) rmSay("\"%s\" sent a sign-in answer that couldn't be read.", rmName);
       else rmSay("\"%s\" answered the sign-in with error %d.", rmName, (int)err);
+      rmRest();
       return false;
     }
-    if (round == 0) rmFind();              // its address may have changed
+    if (round == 0 && lookForIt) rmFind(); else break;
   }
   rmLastErr = -4000;
-  rmSay("\"%s\" isn't answering.", rmName);
+  rmRest();
+  rmSay("\"%s\" isn't answering. The board's own LED sends meanwhile; the RM4 is tried again in %u s.", rmName, (unsigned)(RM_REST_MS / 1000));
   return false;
 }
 
@@ -209,7 +238,12 @@ static bool rmSignIn() {
 // the sign-in has run out. data gets what the reply carries.
 static bool rmCommand(uint32_t command, const uint8_t* payload, size_t len, uint8_t* data, size_t cap, size_t& dataLen, bool quiet) {
   dataLen = 0;
-  if (!rmSes.signedIn && !rmSignIn()) return false;
+  if (rmResting()) {                                     // it wasn't answering a moment ago: don't wait on it again yet
+    rmLastErr = -4000;
+    if (!quiet) rmSay("\"%s\" wasn't answering a moment ago. The board's own LED sends meanwhile; press Find to try it now.", rmName);
+    return false;
+  }
+  if (!rmSes.signedIn && !rmSignIn(false)) return false;
   uint8_t req[bl::HEADER + 128], resp[bl::HEADER + 320];
   for (int round = 0; round < 2; round++) {
     const size_t n = bl::buildCommand(rmSes, command, payload, len, req, sizeof req, rmAes);
@@ -217,14 +251,22 @@ static bool rmCommand(uint32_t command, const uint8_t* payload, size_t len, uint
     if (!n || !rmExchange(req, n, resp, sizeof resp, got, 450)) {
       rmSes.signedIn = false;
       rmLastErr = -4000;
-      if (!quiet) rmSay("\"%s\" isn't answering.", rmName);
+      rmRest();
+      if (!quiet) rmSay("\"%s\" isn't answering. The board's own LED sends meanwhile.", rmName);
       return false;
     }
+    // Whole and undamaged first: parseCommand leaves err at 0 for a reply it
+    // could not check, and that must not be read as "done".
     int16_t err = 0;
+    if (!bl::checkReply(resp, got, err)) {
+      rmLastErr = -4001;
+      if (!quiet) rmSay("\"%s\" sent an answer that couldn't be read.", rmName);
+      return false;
+    }
     dataLen = bl::parseCommand(rmSes, resp, got, data, cap, err, rmAes);
     rmLastErr = err;
     if (err == 0) return true;
-    if ((err == -7 || err == -1) && round == 0) { if (!rmSignIn()) return false; continue; }
+    if ((err == -7 || err == -1) && round == 0) { if (!rmSignIn(false)) return false; continue; }
     if (!quiet) rmSay("\"%s\": %s (error %d).", rmName, bl::errorText(err), (int)err);
     return false;
   }
@@ -241,13 +283,23 @@ static bool rmSendNec(uint16_t address, uint8_t command) {
   return ok;
 }
 
-// Sends one MJKZZ code (address 0) by whichever sender is chosen. If the RM4 is
-// the choice and doesn't take it, the board's own LED sends it, so a STOP is
-// never lost to a network hiccup.
+// Sends one MJKZZ code (address 0) by whichever sender is chosen.
+//   0  the board's own LED.
+//   1  the RM4; if it doesn't take the code, the LED sends it, so nothing is
+//      lost to a network hiccup.
+//   2  both, for STOP only: the LED first (it is instant), then the RM4 as
+//      well. Every other code goes as for 1, because the controller would
+//      take the same code from two senders as two presses: two steps, or
+//      two pictures.
 void mjkzzSendCode(uint8_t command) {
-  bool taken = false;
-  if (irRoute != 0 && rmChosen) taken = rmSendNec(0x00, command);
-  if (irRoute != 1 || !taken) irLed.sendNEC(irLed.encodeNEC(0x00, command));
+  const bool viaRm = irRoute != 0 && rmChosen;
+  if (irRoute == 2 && command == 0x09) {                 // STOP, by both
+    irLed.sendNEC(irLed.encodeNEC(0x00, command));
+    if (viaRm) rmSendNec(0x00, command);
+    return;
+  }
+  if (viaRm && rmSendNec(0x00, command)) return;
+  irLed.sendNEC(irLed.encodeNEC(0x00, command));
 }
 
 // A button on the REMOTE panel.
@@ -286,7 +338,15 @@ static void rmLearnPoll(uint32_t now) {
   }
   uint16_t address = 0;
   uint8_t command = 0;
-  if (!bl::irToNec(data, dn, address, command)) { rmSay("That wasn't a code of the kind the MJKZZ remote sends. Press %s again.", rail::actionName(rmLearnAct)); return; }
+  if (!bl::irToNec(data, dn, address, command)) {
+    // The RM4 stops listening once it has heard something, so it is asked to listen again.
+    size_t ln = 0;
+    uint8_t ld[8];
+    if (!rmCommand(bl::CMD_LEARN, nullptr, 0, ld, sizeof ld, ln, true)) { rmSay("That wasn't a code of the kind the MJKZZ remote sends, and \"%s\" wouldn't listen again.", rmName); rmLearnAct = 0; return; }
+    rmLearnPollMs = now + 600;
+    rmSay("That wasn't a code of the kind the MJKZZ remote sends. Press %s again.", rail::actionName(rmLearnAct));
+    return;
+  }
   remoteCodeSet(rmLearnAct, command);
   rmSay("The %s button is code 0x%02X.", rail::actionName(rmLearnAct), command);
   rmLearnAct = 0;
@@ -300,15 +360,16 @@ void rm4Command(const char* val) {
   if (arg) *arg++ = 0;
   const int n = arg ? atoi(arg) : 0;
   if (!strcmp(buf, "act"))        remoteAction((uint8_t)n);
-  else if (!strcmp(buf, "find"))  rmFind();
-  else if (!strcmp(buf, "use"))   { rmUse((uint8_t)n); if (rmChosen && !rmLocked) rmSignIn(); }
+  else if (!strcmp(buf, "find"))  { rmRestUntilMs = 0; rmFind(); if (rmChosen && !rmLocked && !rmSes.signedIn) rmSignIn(false); }   // Find also brings back one that had gone
+  else if (!strcmp(buf, "use"))   { rmRestUntilMs = 0; rmUse((uint8_t)n); if (rmChosen && !rmLocked) rmSignIn(true); }
   else if (!strcmp(buf, "drop"))  { rmChosen = false; rmSes.signedIn = false; rmName[0] = 0; if (irRoute) irRoute = 0; rmSavePrefs(); rmSay("The RM4 is no longer used; the board's own LED sends."); }
   else if (!strcmp(buf, "route")) {
     if (n < 0 || n > 2) return;
     if (n && !rmChosen) { rmSay("Pick an RM4 first."); return; }
     irRoute = (uint8_t)n;
     rmSavePrefs();
-    rmSay(n == 0 ? "Codes go out from the board's own LED." : n == 1 ? "Codes go out through the RM4 (the board's LED steps in if it doesn't answer)." : "Codes go out from both.");
+    rmSay(n == 0 ? "Codes go out from the board's own LED." : n == 1 ? "Codes go out through the RM4 (the board's LED steps in if it doesn't answer)."
+                 : "STOP goes out from both. Other codes go through the RM4, with the LED stepping in.");
   }
   else if (!strcmp(buf, "learn")) {
     if (boardIsCarrier()) { char c[16]; snprintf(c, sizeof c, "learn:%d", n); carrierCommand(c); }   // its own receiver listens

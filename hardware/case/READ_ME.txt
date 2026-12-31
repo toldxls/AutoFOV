@@ -52,7 +52,7 @@ How it differs from the old case
 
   The tripod thread is printed in the back, 1/4"-20, with the two diameters
   measured from the old case's file (5.03 and 6.56 mm), so it should fit your
-  tripod as that one did. It is 8 mm deep, closed behind so that a long screw
+  tripod as that one did. It is 7 mm deep, closed behind so that a long screw
   cannot reach the Feather, in a boss 22 mm across with a rib to the end wall
   and one right across the back. The old one sat in a boss 7.6 mm square, with
   about half a millimetre of material round the thread.
@@ -61,8 +61,10 @@ What else you need
   4  M2.5 x 12 pan-head screws in ordinary steel. Not stainless: the magnets
      hold on to their heads. (M2.5 because the screen's corner holes are 3.0 mm,
      which an M3 only just enters; SCREW = "M3" in make_case.py if you prefer.)
-  4  magnets, 6 mm across and 2 mm thick, and glue for them. (For a harder
-     hold use 3 mm thick ones and set MAGNET = (6.0, 3.0).)
+  4  magnets, 6 mm across and 2 mm thick, and glue for them. (Not thicker:
+     since the case was slimmed the front plate is 1.8 mm, and a 3 mm magnet
+     would leave 0.7 mm of it under each pocket. make_case.py refuses. For a
+     harder hold use a stronger grade of the same size.)
 
 Putting it together
   1. Glue a magnet into each of the four pockets inside the bezel.
@@ -88,7 +90,7 @@ Which way up
 
 What is assumed and should be checked before or after the first print
   * The display is 4.0 mm thick (its maker's drawing, +/- 0.2). The bezel stands
-    0.45 mm off the glass. If it touches or gapes, change GLASS_GAP.
+    0.35 mm off the glass. If it touches or gapes, change GLASS_GAP.
   * The tallest thing on the Feather is taken as 5.5 mm (its battery socket).
     Measure the real one: FEATHER_TALLEST sets how deep the back shell is, and
     every millimetre it comes down is a millimetre off the case.

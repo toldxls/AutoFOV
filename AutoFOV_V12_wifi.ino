@@ -240,9 +240,15 @@ static const uint8_t OTA_REQ_ABORTED = 2;   // upload handler already answered
 // 2=committed(rebooting) -1=failed.
 static volatile int8_t otaFlashState = 0;
 static char            otaFlashMsg[48] = {0};   // human-readable reason on failure
-// Leave this much internal-heap-independent PSRAM free after the buffer so the
-// live sprites / vib buffers / any transient alloc during OTA don't get squeezed.
-static const size_t OTA_PSRAM_MARGIN = 160 * 1024;
+// Leave this much internal-heap-independent PSRAM free after the buffer so
+// transient allocations during an OTA don't get squeezed. (The sprites and
+// vibration buffers are allocated at start-up and are already out of the free
+// figure.) It was 160 KB until the firmware grew to 1.68 MB at v12.7.81: on
+// the Feather with 2 MB of PSRAM about 1.81 MB is free, so the image plus
+// 160 KB no longer fitted and every update quietly took the slower inline
+// path, the one that can stall. 64 KB leaves room for the image again, with
+// about 60 KB to spare.
+static const size_t OTA_PSRAM_MARGIN = 64 * 1024;
 static void otaBufFree() {
     if (otaBuf) { heap_caps_free(otaBuf); otaBuf = nullptr; }
     otaBufCap = 0; otaBufLen = 0; otaBufMode = false;

@@ -95,6 +95,10 @@ constexpr uint16_t RUN_MA_MIN = 125, RUN_MA_MAX = 1350, MA_NOTCH = 50;   // 1.35
 constexpr uint16_t TIMEOUT_MS_MAX = 5500;                                // the driver's own stand-still timer stops there
 constexpr uint32_t STEP_RATE_MAX = 40000;                                // step pulses a second the interrupt is allowed
 constexpr uint16_t SHOTS_MAX = 9999;
+// The shortest shutter pulse. The firmware's own shutter watcher only counts a
+// pulse it has seen held for 15 ms, looking once each time round loop(), so a
+// pulse much shorter than this could go uncounted. Cameras want about this much anyway.
+constexpr uint16_t SNAP_MS_MIN = 50;
 constexpr uint16_t AUTO_WAIT_MIN_MS = 200, AUTO_WAIT_MAX_MS = 10000;     // what a measured settle time is held between
 // The motor current a weak supply is held to. A 9 V charger has to give more
 // current for the same motor power than the board's input fuse carries for
@@ -117,7 +121,7 @@ inline bool sanitise(Settings& s) {
   s.stepsPerRev = clampTo<uint16_t>(s.stepsPerRev, 20, 1000);
   s.backlash128 = clampTo<uint16_t>(s.backlash128, 0, 20000);
   s.waitMs      = clampTo<uint16_t>(s.waitMs, 0, 60000);
-  s.snapMs      = clampTo<uint16_t>(s.snapMs, 20, 5000);
+  s.snapMs      = clampTo<uint16_t>(s.snapMs, SNAP_MS_MIN, 5000);
   s.holdMs      = clampTo<uint16_t>(s.holdMs, 0, 60000);
   s.timeoutMs   = clampTo<uint16_t>(s.timeoutMs, 100, TIMEOUT_MS_MAX);
   s.speedUmS    = clampTo<uint16_t>(s.speedUmS, 50, 10000);
@@ -223,6 +227,31 @@ struct Ramp {
   // The interrupt was held up (the chip was writing its flash): the motor has stopped, so start
   // the rest of the move from rest instead of jumping back to speed.
   void restartFromRest() { total -= done; done = 0; }
+};
+
+// ──────────────────────────────────────────────────────── backlash ───────────
+// A screw has slack: after a change of direction the motor turns a little
+// before the carriage follows. "at" is where the screw sits in that slack, in
+// ticks: 0 when it bears on the carriage for a move toward smaller positions,
+// "full" when it bears for a move toward larger ones. Keeping the place, and
+// not just the last direction, means a move that was stopped part-way through
+// taking up the slack still owes the rest.
+struct Lash {
+  int32_t at = 0;
+  bool    known = false;      // false until the first move, and again after the motor has let go
+
+  // Ticks of slack to take up before a move this way (dir +1 or -1) carries the carriage.
+  int32_t owed(int dir, int32_t full) {
+    if (full < 0) full = 0;
+    if (!known) { known = true; at = dir > 0 ? full : 0; }   // the first move is taken to be bearing already
+    at = clampTo<int32_t>(at, 0, full);                      // (the backlash setting may have been made smaller)
+    return dir > 0 ? full - at : at;
+  }
+  // The move is over: this many ticks of slack were really taken up.
+  void took(int dir, int32_t ticks, int32_t full) {
+    if (full < 0) full = 0;
+    at = clampTo<int32_t>(at + (dir > 0 ? ticks : -ticks), 0, full);
+  }
 };
 
 // ───────────────────────────────────────────────────────────── a stack ───────
@@ -403,14 +432,14 @@ inline bool adjust(Settings& s, Job& j, uint8_t item, int delta) {
     case IT_BACKLASH: s.backlash128 = (uint16_t)clampTo<int>((int)s.backlash128 + delta, 0, 20000); break;
     case IT_WAIT:     s.waitMs = (uint16_t)clampTo<int>((int)s.waitMs + delta * 10, 0, 60000); break;
     case IT_HOLD:     s.holdMs = (uint16_t)clampTo<int>((int)s.holdMs + delta * 10, 0, 60000); break;
-    case IT_SNAP:     s.snapMs = (uint16_t)clampTo<int>((int)s.snapMs + delta * 10, 20, 5000); break;
+    case IT_SNAP:     s.snapMs = (uint16_t)clampTo<int>((int)s.snapMs + delta * 10, SNAP_MS_MIN, 5000); break;
     case IT_TOUT:     s.timeoutMs = (uint16_t)clampTo<int>((int)s.timeoutMs + delta * 10, 100, TIMEOUT_MS_MAX); break;
     case IT_SPEED:    s.speedUmS = (uint16_t)clampTo<int>((int)s.speedUmS + delta * 10, 50, 10000); break;
     case IT_REVERSE:  s.reverse = notch > 0 ? 1 : 0; break;
     default: return false;
   }
   sanitise(s);
-  if (item == IT_MSTEP || item == IT_PITCH || item == IT_TREV) shotsFromStep(j, s);   // the grid moved under the job
+  if (item == IT_MSTEP) shotsFromStep(j, s);   // the grid moved under the job (pitch and steps per turn change what a tick is worth, not the grid)
   return before.microsteps != s.microsteps || before.runMa != s.runMa || before.idleMa != s.idleMa ||
          before.pitchUm != s.pitchUm || before.stepsPerRev != s.stepsPerRev || before.backlash128 != s.backlash128 ||
          before.waitMs != s.waitMs || before.holdMs != s.holdMs || before.snapMs != s.snapMs ||

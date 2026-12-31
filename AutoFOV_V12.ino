@@ -305,6 +305,7 @@ BoardInfo g_board = {};
 #define TRIGGER_LED_PIN    (g_pins.trigLed)   // hand-wired only. On the all-in-one board that position is the SHUTTER line.
 // The carrier tab's entry points (AutoFOV_V12_carrier.ino).
 void boardDetect();
+void boardReport();
 bool boardIsCarrier();
 void carrierSetup();
 void carrierLoop();
@@ -1098,6 +1099,10 @@ struct DiagEntry {
 // the early-setup block (e.g. "BROWNOUT 8h/40K"). Global so drawMemInfoUI can
 // show it without re-reading NVS.
 char g_bootReasonLine[28] = {0};
+// This start followed a board power cycle that was asked for and never
+// happened. The Feather kept its power, but the sensors' was cut for three
+// seconds on the way, so the distance sensor is cold all the same.
+bool g_bootSensorsWereCut = false;
 
 // Map an esp_reset_reason_t (or a DIAG_REASON_* synthetic) to a short label for
 // the diag ring / dashboard. Kept compact — these strings ship in the binary.
@@ -4224,8 +4229,11 @@ const char* tofZeroBlockedReason() {
   // Strings double as the TFT button label — keep them ≤ 19 chars.
   if (sensorSleeping.load(std::memory_order_acquire)) return "ASLEEP - wake first";
   if (!tofHot) return "TOF COLD - wait";
+  // The same starts that setup() treats as cold for the distance sensor: a
+  // power-on, a wake from sleep (ranging was stopped throughout), and a start
+  // straight after the sensors' power was cut.
   esp_reset_reason_t rr = esp_reset_reason();
-  if ((rr == ESP_RST_POWERON || rr == ESP_RST_BROWNOUT) && millis() < 300000UL)
+  if ((rr == ESP_RST_POWERON || rr == ESP_RST_BROWNOUT || rr == ESP_RST_DEEPSLEEP || g_bootSensorsWereCut) && millis() < 300000UL)
     return "WARMING - wait 5 min";
   if (tofZeroHomeT.load(std::memory_order_relaxed) == 0) return "NO HOME - set on web";
   return nullptr;
@@ -6301,13 +6309,19 @@ void setup() {
   // task and from sensorTask under i2cMutex. Serial.flush() is never called:
   // under HWCDC with a zero timeout it DISCARDS the pending bytes.
   Serial.setTxTimeoutMs(20);
-  // Give a connected Serial Monitor up to 3 s to catch the boot log; an
-  // unattended boot (no host has the port open) doesn't wait at all.
-  { uint32_t t0 = millis(); while (!Serial && millis() - t0 < 3000) delay(10); }
-
-  // Which Feather this is and how it is wired, before any pin is used. On the
-  // hand-wired instrument this leaves every pin as it has always been.
+  // Which Feather this is and how it is wired, before any pin is used and
+  // before the wait below. On the hand-wired instrument this leaves every pin
+  // as it has always been. On a FeatherS3[D] it lets go of a pin the Adafruit
+  // start-up code drives high (the touch panel's line there), and after a wake
+  // from sleep by infrared it is where the board listens for the remote: both
+  // have to happen now, not three seconds from now.
   boardDetect();
+
+  // Give a Serial Monitor up to 3 s to attach and catch the boot log. With
+  // nothing reading the port (running from a charger) the whole 3 s is spent,
+  // so a wake from sleep, which someone is standing waiting for, skips it.
+  if (esp_reset_reason() != ESP_RST_DEEPSLEEP) { uint32_t t0 = millis(); while (!Serial && millis() - t0 < 3000) delay(10); }
+  boardReport();   // what boardDetect() found, said now that a monitor has had its chance to attach
 
   // ─── V12.5: field-resilience early block (boot-loop rollback + diagnostics) ──
   // Runs FIRST, before wifiSetup()/peripherals, so a rollback restart wastes no
@@ -6370,6 +6384,7 @@ void setup() {
     // in case the power never goes. If this start is a power-on, it went.
     if (g_rtc.pendingReasonCode == DIAG_REASON_PWRCYCLE_FAIL && (rr == ESP_RST_POWERON || rr == ESP_RST_BROWNOUT))
       g_rtc.pendingReasonCode = 0;
+    g_bootSensorsWereCut = (g_rtc.pendingReasonCode == DIAG_REASON_PWRCYCLE_FAIL);
     uint8_t reason = g_rtc.pendingReasonCode ? (uint8_t)g_rtc.pendingReasonCode : (uint8_t)rr;
     const esp_partition_t* run = esp_ota_get_running_partition();
     DiagEntry e = {0};
@@ -6708,8 +6723,10 @@ void setup() {
     armTofRelock();          // cold boot → mark cold + schedule auto cure
     {                        // soft restart: sensor stayed powered — no warm-up window
       esp_reset_reason_t rr = esp_reset_reason();
-      // (Waking from sleep counts as a power-on here: ranging was stopped for the whole sleep.)
-      if (rr != ESP_RST_POWERON && rr != ESP_RST_BROWNOUT && rr != ESP_RST_DEEPSLEEP)
+      // (Waking from sleep counts as a power-on here: ranging was stopped for the whole sleep.
+      // So does a start after a board power cycle that never happened: the sensors' own power
+      // was cut for three seconds on the way.)
+      if (rr != ESP_RST_POWERON && rr != ESP_RST_BROWNOUT && rr != ESP_RST_DEEPSLEEP && !g_bootSensorsWereCut)
         tofColdStartMs.store(0, std::memory_order_release);
     }
     imuSetup();              // V12: bring up the LSM6DSOX on the same I²C bus
@@ -7206,9 +7223,17 @@ void loop() {
       // the sensor's power. A sensor still silent after three full re-inits
       // gets that, once in an episode. (Refused while the rail is busy; it is
       // then tried again at the next re-init.)
-      static bool tofPowerTried = false;
-      if (first) tofPowerTried = false;
-      if (boardIsCarrier() && !tofPowerTried && tofFaultOpen && g_tofFault.reinits >= 3) {
+      // Counted here and not from the fault record: that record stops being
+      // opened after six episodes in one start-up, to spare the flash, and a
+      // sensor that flaps that much is the one that needs this most. Re-inits
+      // more than five minutes apart belong to different episodes.
+      static bool     tofPowerTried = false;
+      static uint8_t  tofSilentReinits = 0;
+      static uint32_t tofLastReinitMs = 0;
+      if (tofLastReinitMs == 0 || (uint32_t)(millis() - tofLastReinitMs) > 300000UL) { tofSilentReinits = 0; tofPowerTried = false; }
+      tofLastReinitMs = millis() | 1;
+      if (tofSilentReinits < 255) tofSilentReinits++;
+      if (boardIsCarrier() && !tofPowerTried && tofSilentReinits >= 3) {
         Serial.println("[TOF] still silent after three re-inits: cutting the sensors' power");
         tofPowerTried = sensorsPowerCycle();
       }

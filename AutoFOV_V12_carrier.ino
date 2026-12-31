@@ -133,7 +133,13 @@ static volatile bool      g_qtHigh = false;
 static uint32_t g_qtLastMs = 0;
 static uint32_t g_irQuietUntilMs = 0;             // after waking from sleep: remote buttons are not acted on until then
 static uint32_t g_sleepArmedMs = 0;               // the screen's SLEEP button has been tapped once
-static char     g_note[72] = "";                  // the last thing worth telling the user, in plain words
+static char     g_note[128] = "";                 // the last thing worth telling the user, in plain words
+static uint16_t g_irAddr = 0xFF00;                // the remote's address as it arrives (address 0, then its inverse); set by teaching a button
+static uint32_t g_irLearnUntilMs = 0;             // teaching a button gives up at this time
+static rail::Lash g_lash;                         // where the screw sits in its backlash
+static uint32_t g_lashPlanned = 0;                // slack pulses the last move set out to take up,
+static int8_t   g_lashDir = 0;                    //   which way,
+static int32_t  g_lashGrid = 1;                   //   and how many ticks a pulse was
 
 // The motor driver as last heard from.
 static struct {
@@ -174,7 +180,7 @@ enum : uint8_t { CK_FEATHER = 0, CK_TOUCH, CK_TOF, CK_IMU, CK_CHARGER, CK_SUPPLY
                  CK_LIMITS, CK_REMOTE, CK_HEALTH, CK_COUNT };
 static const char* const CK_NAME[CK_COUNT] = { "Feather", "Touch panel", "Distance sensor", "Accelerometer", "Charger",
   "Motor supply", "Motor driver", "Driver enable line", "Direction line", "Limit switches", "Remote receiver", "Driver health" };
-static struct { uint8_t state; char detail[56]; } g_check[CK_COUNT];
+static struct { uint8_t state; char detail[72]; } g_check[CK_COUNT];
 
 // The LEDs.
 static uint8_t  g_blueBlinks = 0;
@@ -196,8 +202,8 @@ struct RailSnap {
   rail::Settings set;
   uint16_t ir[rail::ACT_COUNT];
   uint8_t  ckState[CK_COUNT];
-  char     ckDetail[CK_COUNT][56];
-  char     note[72];
+  char     ckDetail[CK_COUNT][72];
+  char     note[128];
 };
 // Two copies and a counter instead of a lock, so that publishing one never holds
 // the step interrupt up: loop() fills the copy not on show, then bumps the
@@ -311,10 +317,6 @@ void boardDetect() {
     pinMode(g_pins.irRx, INPUT_PULLUP);
     if (g_pins.featherLedPower >= 0 && g_board.feather == FEATHER_UM_S3D) { pinMode(g_pins.featherLedPower, OUTPUT); digitalWrite(g_pins.featherLedPower, HIGH); }
   }
-  Serial.printf("[BOARD] %s (flash %u MB, PSRAM %u MB), %s%s\n", featherName(g_board.feather),
-                (unsigned)(g_board.flashBytes / MB), (unsigned)(g_board.psramBytes / MB),
-                carrier ? "on the all-in-one board" : "hand-wired",
-                g_board.wiringSetting ? " (set by hand)" : "");
 
   // Woken from sleep by something infrared, and not by a touch? Sunlight and
   // other people's remotes do that too. Stay dark and listen for a moment; if
@@ -329,6 +331,16 @@ void boardDetect() {
 }
 
 bool boardIsCarrier() { return g_board.wiring == WIRING_CARRIER; }
+
+// Says what boardDetect() found. Its own job is done before the serial monitor
+// has had time to attach, so this is called after that wait.
+void boardReport() {
+  const uint32_t MB = 1024u * 1024u;
+  Serial.printf("[BOARD] %s (flash %u MB, PSRAM %u MB), %s%s\n", featherName(g_board.feather),
+                (unsigned)(g_board.flashBytes / MB), (unsigned)(g_board.psramBytes / MB),
+                boardIsCarrier() ? "on the all-in-one board" : "hand-wired",
+                g_board.wiringSetting ? " (set by hand)" : "");
+}
 
 // ─────────────────────────────────────────────────── the motor driver ───────
 // One wire carries both directions, so everything sent comes straight back
@@ -518,8 +530,16 @@ static bool railMoveBy(int32_t ticks) {
   if (runMaStale()) tmcConfigure();                      // the supply changed since the current was set
   if (!drv.enableAsked) { drvEnable(true); delay(2); }
   digitalWrite(g_pins.dir, dir > 0 ? HIGH : LOW);
-  uint32_t slack = 0;
-  if (mot.lastDir != 0 && mot.lastDir != dir) slack = ((uint32_t)g_set.backlash128 * 2u) / (uint32_t)g;
+  // Backlash: book what the last move really took up (a STOP can cut a move
+  // short part-way through its slack), then work out what this one owes.
+  const int32_t lashFull = (int32_t)g_set.backlash128 * 2;           // the MJKZZ counts it in 1/128 steps: two ticks each
+  if (g_lashPlanned) {
+    const uint32_t left = mot.slack;                                 // (nothing is moving: the interrupt is not touching it)
+    g_lash.took(g_lashDir, (int32_t)(g_lashPlanned - (left < g_lashPlanned ? left : g_lashPlanned)) * g_lashGrid, lashFull);
+    g_lashPlanned = 0;
+  }
+  const uint32_t slack = (uint32_t)(g_lash.owed(dir, lashFull) / g);
+  g_lashPlanned = slack; g_lashDir = (int8_t)dir; g_lashGrid = g;
   mot.lastDir = (int8_t)dir;
   const double perUm = rail::stepsPerUm(g_set);
   uint32_t vmax = (uint32_t)(g_set.speedUmS * perUm);
@@ -606,6 +626,7 @@ static void railLoadPrefs() {
   Preferences p;
   if (!p.begin("rail", true)) return;
   RailPrefs rp;
+  g_irAddr = p.getUShort("addr", 0xFF00);
   if (p.getBytes("prefs", &rp, sizeof rp) == sizeof rp && rp.magic == RAIL_PREFS_MAGIC) {
     g_set = rp.set;
     rail::sanitise(g_set);
@@ -620,7 +641,11 @@ static void railSavePrefs() {
   rp.magic = RAIL_PREFS_MAGIC; rp.set = g_set; rp.stepTicks = g_job.stepTicks;
   memcpy(rp.ir, g_irCode, sizeof rp.ir);
   Preferences p;
-  if (p.begin("rail", false)) { p.putBytes("prefs", &rp, sizeof rp); p.end(); }
+  if (p.begin("rail", false)) {
+    p.putBytes("prefs", &rp, sizeof rp);
+    if (p.getUShort("addr", 0xFF00) != g_irAddr) p.putUShort("addr", g_irAddr);   // the remote's address, kept beside the settings
+    p.end();
+  }
   g_prefsDirty = false;
 }
 static void railTouched() { g_prefsDirty = true; g_prefsEditMs = millis(); }
@@ -677,8 +702,14 @@ static void pdBegin() {
   pdAsk(15);
 }
 static void pdService(uint32_t now) {
-  static uint32_t lastReadMs = 0;
-  if (!pd.addr) return;
+  static uint32_t lastReadMs = 0, lastLookMs = 0;
+  if (!pd.addr) {
+    // The chip is powered from the charger's socket, so it isn't there when the
+    // Feather is started from a computer's USB. Look again now and then: a
+    // charger plugged in afterwards should be found without a restart.
+    if (!mot.moving && (uint32_t)(now - lastLookMs) >= 5000) { lastLookMs = now; pdBegin(); }
+    return;
+  }
   if (!pd.settled && (uint32_t)(now - pd.askedAtMs) > 1500) {
     // Not every charger has 15 V. If the supply did not come up to what was asked, step down.
     if (g_vmMv < (uint32_t)pd.askedVolts * 850u && pd.askedVolts > 9 && !mot.moving) pdAsk(pd.askedVolts == 15 ? 12 : 9);
@@ -700,6 +731,24 @@ static void readSupply() {
   g_vmMv = g_vmMv ? (g_vmMv * 3 + mv) / 4 : mv;
 }
 
+// Is anything at this I2C address? 1 yes, 0 no, -1 the bus was busy (so: don't know).
+static int8_t i2cProbe(uint8_t addr) {
+  if (!i2cTake()) return -1;
+  Wire.beginTransmission(addr);
+  const bool ok = Wire.endTransmission() == 0;
+  i2cGive();
+  return ok ? 1 : 0;
+}
+// The touch panel, the distance sensor and the accelerometer. Asked at
+// start-up and every few seconds after, so that a sensor that comes back (or
+// goes) is not left showing what was true at start-up. A busy bus changes nothing.
+static void checkSensorsAnswer() {
+  const int8_t touchOk = i2cProbe(0x38), tofOk = i2cProbe(0x29);
+  if (touchOk >= 0) ckSet(CK_TOUCH, touchOk ? CK_PASS : CK_FAIL, "%s", touchOk ? "answering" : "not answering: is the screen seated?");
+  if (tofOk >= 0)   ckSet(CK_TOF, tofOk ? CK_PASS : CK_FAIL, "%s", tofOk ? "answering" : "not answering: check the QT cable");
+  ckSet(CK_IMU, imuPresent ? CK_PASS : CK_WARN, "%s", imuPresent ? "answering" : "not found (the vibration monitor is off)");
+}
+
 // ──────────────────────────────────────────────────────── the checks ────────
 // full = the ones that only make sense at start-up or on request (they talk to
 // the sensors and flip the direction line). The rest are cheap and run often.
@@ -709,10 +758,7 @@ static void runChecks(bool full) {
     ckSet(CK_FEATHER, g_board.feather == FEATHER_UNKNOWN ? CK_WARN : CK_PASS, "%s, %u MB flash, %u MB PSRAM",
           g_board.feather == FEATHER_UNKNOWN ? "not recognised" : featherName(g_board.feather),
           (unsigned)(g_board.flashBytes / mb), (unsigned)(g_board.psramBytes / mb));
-    const bool touchOk = i2cAck(0x38), tofOk = i2cAck(0x29);
-    ckSet(CK_TOUCH, touchOk ? CK_PASS : CK_FAIL, "%s", touchOk ? "answering" : "not answering: is the screen seated?");
-    ckSet(CK_TOF, tofOk ? CK_PASS : CK_FAIL, "%s", tofOk ? "answering" : "not answering: check the QT cable");
-    ckSet(CK_IMU, imuPresent ? CK_PASS : CK_WARN, "%s", imuPresent ? "answering" : "not found (the vibration monitor is off)");
+    checkSensorsAnswer();
     if (drv.answering && !mot.moving && !g_seq.running()) {
       // The direction line reaches the driver: flip it and read it back (the driver's outputs are off or holding still).
       const int was = digitalRead(g_pins.dir);
@@ -724,6 +770,9 @@ static void runChecks(bool full) {
       ckSet(CK_DIR, ok ? CK_PASS : CK_FAIL, "%s", ok ? "the driver sees it change" : "the driver doesn't see it change");
     } else if (!drv.answering) ckSet(CK_DIR, CK_SKIP, "not checked: the driver isn't answering");
   }
+
+  static uint32_t sensorsAskedMs = 0;
+  if (!full && !mot.moving && (uint32_t)(millis() - sensorsAskedMs) >= 5000) { sensorsAskedMs = millis(); checkSensorsAnswer(); }
 
   if (!pd.addr) ckSet(CK_CHARGER, CK_WARN, "charger chip not answering (no charger, or links JP4/JP5 cut)");
   else {
@@ -954,12 +1003,14 @@ static void sleepPinsAndGo() {
 // The frame that did the waking is gone by now, so this waits for the next
 // one: a second press, or the "still held" marks of a button kept down.
 static bool wakeHeardRemote(uint32_t ms) {
+  uint16_t want = 0xFF00;                                // the remote's address: the MJKZZ's 0 unless another was taught
+  { Preferences p; if (p.begin("rail", true)) { want = p.getUShort("addr", 0xFF00); p.end(); } }
   irSeq = 0; irRepeats = 0; irLastEdgeUs = 0; irInFrame = false;
   attachInterrupt(digitalPinToInterrupt(g_pins.irRx), irIsr, FALLING);
   bool heard = false;
   for (const uint32_t t0 = millis(); !heard && (uint32_t)(millis() - t0) < ms;) {
     delay(5);
-    heard = (irSeq != 0 && (irAddress & 0xFF) == 0x00) || irRepeats >= 2;
+    heard = (irSeq != 0 && irAddress == want) || irRepeats >= 2;
   }
   detachInterrupt(digitalPinToInterrupt(g_pins.irRx));
   irSeq = 0; irRepeats = 0;
@@ -1132,7 +1183,10 @@ void railAction(uint8_t act) {
     case rail::ACT_RECALL: { if (mot.moving) { railNote("Still moving: press STOP first."); break; }
                              const rail::Job keep = g_job; railLoadPrefs(); g_job.start = keep.start; g_job.end = keep.end;
                              rail::shotsFromStep(g_job, g_set); tmcConfigure(); railNote("Settings recalled."); } break;
-    case rail::ACT_SAVE:       railSavePrefs(); railNote("Settings saved."); break;
+    case rail::ACT_SAVE:       // writing the flash holds the step interrupt up, so not while the rail is moving
+                               if (mot.moving) { railTouched(); railNote("The settings will be saved when the rail stops."); }
+                               else { railSavePrefs(); railNote("Settings saved."); }
+                               break;
     default: break;
   }
 }
@@ -1141,8 +1195,8 @@ void railAction(uint8_t act) {
 // 0 START, 1 STOP, 2 UP, 3 DOWN, 4 CAPTURE.
 void carrierIrButton(int idx) {
   if (idx == 1) { railStop(); return; }
-  if (idx == 4) { railShoot(g_set.snapMs); return; }
   if (g_seq.running()) { railNote("A stack is running: press STOP first."); return; }
+  if (idx == 4) { railShoot(g_set.snapMs); return; }
   if (idx == 0) railStartStack();
   else if (idx == 2) railMoveBy(+g_job.stepTicks);
   else if (idx == 3) railMoveBy(-g_job.stepTicks);
@@ -1168,7 +1222,13 @@ void carrierCommand(const char* val) {
   if (!strcmp(buf, "sensors"))    { sensorsPowerCycle(); return; }
   if (!strcmp(buf, "powercycle")) { carrierEndWith(END_POWER_CYCLE); return; }
   if (!strcmp(buf, "sleep"))      { carrierEndWith(END_SLEEP); return; }
-  if (!strcmp(buf, "learn")) { const int n = atoi(a); irLearn = (n > 0 && n < rail::ACT_COUNT) ? (uint8_t)n : 0; return; }
+  if (!strcmp(buf, "learn")) {
+    const int n = atoi(a);
+    irLearn = (n > 0 && n < rail::ACT_COUNT) ? (uint8_t)n : 0;
+    g_irLearnUntilMs = millis() + 20000;                   // it gives up after twenty seconds, like teaching through an RM4
+    if (irLearn) railNote("Press %s on the remote now.", rail::actionName(irLearn));
+    return;
+  }
   if (!strcmp(buf, "forget")) { const int n = atoi(a); if (n > 0 && n < rail::ACT_COUNT) { g_irCode[n] = rail::IR_NO_CODE; railTouched(); } return; }
   if (g_seq.running()) { railNote("A stack is running: press STOP first."); return; }
   if (!strcmp(buf, "start"))      railStartStack();
@@ -1195,7 +1255,7 @@ void carrierCommand(const char* val) {
     portEXIT_CRITICAL(&railMux);
     g_job.start -= p; g_job.end -= p;
   }
-  else if (!strcmp(buf, "save"))   { railSavePrefs(); railNote("Settings saved."); }
+  else if (!strcmp(buf, "save"))   railAction(rail::ACT_SAVE);
   else if (!strcmp(buf, "recall")) railAction(rail::ACT_RECALL);
   else if (!strcmp(buf, "set")) {                        // set:name=value
     char* eq = strchr(arg ? arg : buf, '=');
@@ -1224,7 +1284,10 @@ void carrierCommand(const char* val) {
     else if (!strcmp(arg, "return")) g_set.returnToStart = v != 0;
     else return;
     rail::sanitise(g_set);
-    rail::shotsFromStep(g_job, g_set);
+    // Only a change of microstepping moves the grid the step size sits on. Any
+    // other setting leaves the shot count alone (a count set by hand is not
+    // quite what the step size alone would give).
+    if (was.microsteps != g_set.microsteps) rail::shotsFromStep(g_job, g_set);
     railTouched();
     if (was.microsteps != g_set.microsteps || was.runMa != g_set.runMa || was.idleMa != g_set.idleMa ||
         was.timeoutMs != g_set.timeoutMs || was.reverse != g_set.reverse) tmcConfigure();
@@ -1393,6 +1456,7 @@ void carrierSetup() {
   for (uint8_t i = 0; i < CK_COUNT; i++)
     Serial.printf("[CHECK] %-18s %s  %s\n", CK_NAME[i], g_check[i].state == CK_PASS ? "ok  " : g_check[i].state == CK_WARN ? "warn" : g_check[i].state == CK_FAIL ? "FAIL" : "-   ", g_check[i].detail);
   digitalWrite(g_pins.ledBlue, LOW);
+  snapPublish();                                         // so the dashboard has something true to read from the start
 }
 
 static void snapPublish() {
@@ -1426,16 +1490,30 @@ void carrierLoop() {
   if (seq != irSeqSeen) {
     irSeqSeen = seq;
     const uint8_t cmd = irCommand;
+    const uint16_t addr = irAddress;
     if (g_irQuietUntilMs) {
       blueWink(1);                                       // seen, and deliberately not acted on
     } else if ((uint32_t)(now - irLastMs) > 150) {       // one press, however long the button is held
-      if (irLearn) {
+      if (irLearn && irLearn != rail::ACT_STOP && addr == g_irAddr && cmd == g_irCode[rail::ACT_STOP]) {
+        // STOP is always STOP. Pressed while another button is being taught,
+        // it calls the teaching off and stops the rail; it is not swallowed.
+        irLearn = 0;
+        blueWink(1);
+        railAction(rail::ACT_STOP);
+        railNote("Stopped. Teaching was called off.");
+      } else if (irLearn) {
         for (uint8_t a = 1; a < rail::ACT_COUNT; a++) if (g_irCode[a] == cmd) g_irCode[a] = rail::IR_NO_CODE;   // a code means one thing
         g_irCode[irLearn] = cmd;
+        g_irAddr = addr;                                 // the remote being taught is the one that is listened to
         railNote("The %s button is code 0x%02X.", rail::actionName(irLearn), cmd);
         irLearn = 0;
         railTouched();
         blueWink(1);
+      } else if (addr != g_irAddr) {
+        // Some other remote in the room (a television's, a lamp's): the same
+        // code from it must not move the rail or fire the camera.
+        blueWink(2);
+        railNote("Ignored a code from a different remote (address 0x%02X).", (unsigned)(addr & 0xFF));
       } else {
         const uint8_t act = irActionFor(cmd);
         blueWink(act ? 1 : 2);
@@ -1443,6 +1521,10 @@ void carrierLoop() {
       }
     }
     irLastMs = now;
+  }
+  if (irLearn && (int32_t)(now - g_irLearnUntilMs) >= 0) {
+    railNote("No button was pressed, so teaching %s was called off.", rail::actionName(irLearn));
+    irLearn = 0;
   }
 
   // A move the interrupt stopped at a limit switch.
@@ -1453,6 +1535,7 @@ void carrierLoop() {
     stackAbort();
     g_posLost = true;                                    // the board switched the driver off there: the motor let go
     g_faultLatched = true;
+    g_lash = rail::Lash(); g_lashPlanned = 0;            // and where the screw sits in its backlash is anyone's guess
     railNote("Stopped at limit switch %s%s. Move off it the other way, then set Start and End again.", c == STOP_LIMIT_A ? "A" : "B", wasStack ? " during a stack" : "");
   }
 
@@ -1484,8 +1567,20 @@ void carrierLoop() {
       stackAbort(); railHalt(false); g_faultLatched = true;
       railNote("Stopped: the motor driver reports a fault.");
     }
-    // With the motor supply gone the driver is off anyway; drop the enable line so it comes back off.
-    if (drv.enableAsked && !mot.moving && (g_vmMv < VM_MIN_MV || drvFaulted())) drvEnable(false);
+    // With the motor supply gone the driver is off anyway; drop the enable line
+    // so it comes back off. The motor lets go when that happens, so the place
+    // it was at can't be trusted afterwards, and a stack under way ends there.
+    if (drv.enableAsked && !mot.moving && (g_vmMv < VM_MIN_MV || drvFaulted())) {
+      const bool wasStack = g_seq.running(), lowSupply = g_vmMv < VM_MIN_MV;
+      stackAbort();
+      drvEnable(false);
+      g_posLost = true;
+      g_lash = rail::Lash(); g_lashPlanned = 0;
+      if (wasStack) g_faultLatched = true;
+      if (lowSupply) railNote("The motor supply fell to %u.%u V, so the motor was switched off%s. Set Start and End again.",
+                              (unsigned)(g_vmMv / 1000), (unsigned)((g_vmMv % 1000) / 100), wasStack ? " and the stack stopped" : "");
+      else railNote("The motor driver reports a fault, so the motor was switched off%s. Set Start and End again.", wasStack ? " and the stack stopped" : "");
+    }
     runChecks(false);
   }
   ledService(now);
@@ -1515,7 +1610,7 @@ void carrierJson(String& out) {
   doc["wiringSetting"] = g_board.wiringSetting;
   doc["flashMB"] = g_board.flashBytes / (1024u * 1024u);
   doc["psramMB"] = g_board.psramBytes / (1024u * 1024u);
-  if (boardIsCarrier()) {
+  if (boardIsCarrier() && s.set.microsteps) {            // (0 = asked before the first copy was made: there is nothing to show yet)
     const double k = rail::umPerTick(s.set);
     doc["pos"] = s.pos * k;  doc["start"] = s.start * k;  doc["end"] = s.end * k;
     doc["step"] = s.stepTicks * k;

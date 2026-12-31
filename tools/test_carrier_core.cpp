@@ -26,7 +26,7 @@ static void units() {
   CHECK(currentSetting(0, 1352) == 0 && currentSetting(5000, 1352) == 31, "current setting stays in 0..31");
   Settings bad = s; bad.microsteps = 12; bad.runMa = 5000; bad.idleMa = 9000; bad.snapMs = 0; bad.timeoutMs = 60000;
   CHECK(sanitise(bad), "sanitise reports a change");
-  CHECK(bad.microsteps == 16 && bad.runMa == RUN_MA_MAX && bad.idleMa == RUN_MA_MAX && bad.snapMs == 20 && bad.timeoutMs == TIMEOUT_MS_MAX,
+  CHECK(bad.microsteps == 16 && bad.runMa == RUN_MA_MAX && bad.idleMa == RUN_MA_MAX && bad.snapMs == SNAP_MS_MIN && bad.timeoutMs == TIMEOUT_MS_MAX,
         "out-of-range settings pulled in: %u %u %u %u %u", bad.microsteps, bad.runMa, bad.idleMa, bad.snapMs, bad.timeoutMs);
   Settings ok = defaults();
   CHECK(!sanitise(ok), "defaults are already in range");
@@ -231,6 +231,37 @@ static void sequence() {
   CHECK(finished, "a stack that crosses the clock's wrap-round still ends");
 }
 
+// Backlash: what a move owes, and that a move cut short still owes the rest.
+static void lash() {
+  const int32_t full = 400;                       // 200 on the MJKZZ's scale
+  Lash l;
+  CHECK(l.owed(+1, full) == 0, "the first move owes nothing");
+  l.took(+1, 0, full);
+  CHECK(l.owed(+1, full) == 0, "nor does another the same way");
+  CHECK(l.owed(-1, full) == full, "a reversal owes all of it, got %d", l.owed(-1, full));
+  l.took(-1, 96, full);                           // stopped after 96 ticks of the 400
+  CHECK(l.owed(-1, full) == full - 96, "stopped part-way, the same way still owes the rest: %d", l.owed(-1, full));
+  CHECK(l.owed(+1, full) == 96, "and turning back owes only what was taken: %d", l.owed(+1, full));
+  l.took(-1, full - 96, full);
+  CHECK(l.owed(-1, full) == 0 && l.owed(+1, full) == full, "taken up in full, it bears the other way");
+  l.took(-1, 5000, full);
+  CHECK(l.owed(+1, full) == full, "taking more than there is changes nothing");
+  CHECK(l.owed(+1, 100) == 100 && l.owed(-1, 100) == 0, "a smaller backlash setting pulls the place inside it");
+  Lash z;
+  CHECK(z.owed(-1, 0) == 0 && z.owed(+1, 0) == 0, "no backlash set, nothing owed either way");
+  Lash n; n.owed(-1, full);
+  CHECK(n.owed(+1, full) == full, "a first move the other way starts from the other side");
+
+  // A shot count set by hand survives settings that don't move the grid.
+  Settings s = defaults();
+  Job j; j.start = 0; j.end = umToTicks(s, 100.0);
+  stepFromShots(j, s, 100);
+  CHECK(j.shots == 100, "100 shots asked for, got %u", j.shots);
+  adjust(s, j, IT_PITCH, +1); adjust(s, j, IT_TREV, +1); adjust(s, j, IT_WAIT, +10); adjust(s, j, IT_SNAP, -100);
+  CHECK(j.shots == 100, "and still 100 after pitch, steps per turn, wait and snap were changed: %u", j.shots);
+  CHECK(s.snapMs == SNAP_MS_MIN, "snap stops at %u ms, got %u", SNAP_MS_MIN, s.snapMs);
+}
+
 static void names() {
   for (uint8_t a = 0; a < ACT_COUNT; a++) CHECK(actionName(a)[0] != '?', "action %u has a name", a);
   for (uint8_t i = 0; i < IT_COUNT; i++) CHECK(itemName(i)[0] != '?', "item %u has a name", i);
@@ -238,7 +269,7 @@ static void names() {
 }
 
 int main() {
-  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); names();
+  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); lash(); names();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

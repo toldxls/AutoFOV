@@ -2557,8 +2557,8 @@
 
         <div class="rl-card" id="rm-sender">
           <div class="rl-k">How the codes go out</div>
-          <div class="rl-row"><label>Send with</label><select id="rm-route" onchange="sendCommand('remote','route:' + this.value); setTimeout(remotePoll, 150);">
-            <option value="0">the AutoFOV's own LED</option><option value="1">the RM4 mini</option><option value="2">both</option></select></div>
+          <div class="rl-row"><label>Send with</label><select id="rm-route" onchange="sendCommand('remote','route:' + this.value); this.blur(); setTimeout(remotePoll, 150);">
+            <option value="0">the AutoFOV's own LED</option><option value="1">the RM4 mini</option><option value="2">the RM4 mini, STOP by both</option></select></div>
           <div class="rl-row"><span class="rl-l">RM4 in use</span><span id="rm-inuse" class="rl-v">&mdash;</span></div>
           <div id="rm-lock" class="rm-warn" style="display:none;">This RM4 is locked, so it won't take orders from anything but Broadlink's own app.
             In the Broadlink app open the device, tap the "..." menu, and turn <b>Lock device</b> off. Then tap Find again.</div>
@@ -17190,9 +17190,11 @@
         railPoll();
         if (!railTimer) railTimer = setInterval(railPoll, 400);
     }
+    let railLearning = false;               // the board is waiting for a remote button to be taught
     function railClose() {
         document.getElementById('rail-panel').classList.remove('open');
         if (railTimer) { clearInterval(railTimer); railTimer = null; }
+        if (railLearning) { railLearning = false; sendCommand('rail', 'learn:0'); }    // don't leave it waiting with nobody watching
     }
     async function railPoll() {
         if (railBusy) return;
@@ -17218,6 +17220,10 @@
         if (sec < 90) return sec + ' s';
         const m = Math.floor(sec / 60), s = sec % 60;
         return m < 90 ? m + ' min ' + s + ' s' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+    }
+    // Replaces an element's contents only if they have changed (see where it is used).
+    function railSetHtml(el, html) {
+        if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
     }
     // A value goes into its box unless the user is typing in it.
     function railPut(id, v) {
@@ -17265,20 +17271,29 @@
         g('rl-drv').innerText = !s.drv.answering ? 'not answering' :
             (s.drv.on ? 'on, holding the motor' : (s.drv.asked ? 'asked on, but off' : 'off until the first move'));
         g('rl-red').innerText = s.red === 255 ? 'on steadily' : s.red ? s.red + (s.red === 1 ? ' blink' : ' blinks') : 'off';
-        g('rl-checks').innerHTML = s.checks.map(k =>
-            '<div class="rl-ck"><i class="rl-dot s' + k.s + '"></i><b>' + campickEsc(k.n) + '</b><span>' + campickEsc(k.d) + '</span></div>').join('');
+        railSetHtml(g('rl-checks'), s.checks.map(k =>
+            '<div class="rl-ck"><i class="rl-dot s' + (+k.s) + '"></i><b>' + campickEsc(k.n) + '</b><span>' + campickEsc(k.d) + '</span></div>').join(''));
         const ir = s.ir, hex = v => '0x' + v.toString(16).toUpperCase().padStart(2, '0');
         g('rl-irlast').innerText = ir.count ? hex(ir.last) + ' (address ' + hex(ir.addr & 0xFF) + '), ' + ir.count + ' so far' : 'nothing yet';
-        g('rl-codes').innerHTML = ir.codes.map(k => {
+        railLearning = !!ir.learn;
+        // Rebuilt only when it has changed: replacing a row between the mouse
+        // going down on it and coming up loses the click.
+        railSetHtml(g('rl-codes'), ir.codes.map(k => {
             const learning = ir.learn === k.a;
             return '<div class="rl-code' + (k.c === undefined ? ' unset' : '') + (learning ? ' learn' : '') +
-                '" onclick="railCmd(\'learn:' + (learning ? 0 : k.a) + '\')"><b style="font-weight:normal;">' + campickEsc(k.n) +
+                '" onclick="railCmd(\'learn:' + (learning ? 0 : +k.a) + '\')"><b style="font-weight:normal;">' + campickEsc(k.n) +
                 '</b><span>' + (learning ? 'press it now…' : k.c === undefined ? 'not set' : hex(k.c)) + '</span></div>';
-        }).join('');
+        }).join(''));
     }
     // A setting is sent when its box is left or Enter is pressed.
     document.querySelectorAll('#rail-panel [data-set]').forEach(el => {
-        el.addEventListener('change', () => { if (el.value !== '') railCmd('set:' + el.dataset.set + '=' + el.value); });
+        el.addEventListener('change', () => {
+            if (el.value !== '') railCmd('set:' + el.dataset.set + '=' + el.value);
+            // A menu keeps the focus after a choice, and a box with the focus is
+            // left alone by the next refresh. Letting go of it means a choice the
+            // board refused shows as refused, not as taken.
+            if (el.tagName === 'SELECT') el.blur();
+        });
         el.addEventListener('keydown', e => { if (e.key === 'Enter') el.blur(); });
     });
 
@@ -17339,17 +17354,19 @@
         const rm = s.rm4;
         g('rm-sender').style.display = s.carrier ? 'none' : '';
         if (s.carrier) g('rm-via').innerText = 'This board is the controller: a button just does it';
-        else g('rm-via').innerText = 'Sending with ' + (s.route === 0 ? "the AutoFOV's own LED" : s.route === 1 ? 'the RM4 mini' : 'the RM4 mini and the LED') +
+        else g('rm-via').innerText = 'Sending with ' + (s.route === 0 ? "the AutoFOV's own LED" : s.route === 1 ? 'the RM4 mini' : 'the RM4 mini (STOP by the LED as well)') +
             (s.route && rm.chosen && rm.locked ? ' (locked: the LED is doing it)' : '');
         if (document.activeElement !== g('rm-route')) g('rm-route').value = String(s.route);
         g('rm-inuse').innerText = !rm.chosen ? 'none picked' :
             (rm.name || 'RM4') + ' at ' + rm.ip + (rm.locked ? ' · locked' : rm.signedIn ? ' · signed in' : rm.err ? ' · not answering' : '') +
             (rm.sent || rm.failed ? ' · ' + rm.sent + ' sent' + (rm.failed ? ', ' + rm.failed + ' failed' : '') : '');
         g('rm-lock').style.display = rm.chosen && rm.locked ? '' : 'none';
-        g('rm-found').innerHTML = !s.wifi ? '<div class="rm-warn">WiFi is not connected.</div>' : s.found.map(d =>
+        // Rebuilt only when it has changed: replacing a button between the
+        // mouse going down on it and coming up loses the click.
+        railSetHtml(g('rm-found'), !s.wifi ? '<div class="rm-warn">WiFi is not connected.</div>' : s.found.map(d =>
             '<div class="rm-dev"><b>' + campickEsc(d.name || 'Broadlink device') + '</b><i>' + campickEsc(d.ip) + ' · …' + campickEsc(d.mac) +
             (d.locked ? ' · locked' : '') + '</i>' + (d.inUse ? '<i style="color:#3ddc84;">in use</i>' :
-            '<div class="rl-btn rl-quiet" style="padding:4px 10px;" onclick="sendCommand(\'remote\',\'use:' + d.i + '\'); setTimeout(remotePoll, 700);">Use</div>') + '</div>').join('');
+            '<div class="rl-btn rl-quiet" style="padding:4px 10px;" onclick="sendCommand(\'remote\',\'use:' + (+d.i) + '\'); setTimeout(remotePoll, 700);">Use</div>') + '</div>').join(''));
         g('rm-teachhelp').innerText = s.carrier
             ? 'Tap TEACH, tap a button here, then press that button on the MJKZZ remote, pointed at this board.'
             : (rm.chosen && !rm.locked
@@ -17363,21 +17380,43 @@
         setTimeout(remotePoll, 200);
     }
     function remoteRelease() {
+        remotePending = null;               // a press that was waiting for its finger to lift is dropped, not sent
         if (remoteHold) { clearTimeout(remoteHold.t); clearInterval(remoteHold.i); remoteHold.el.classList.remove('down'); remoteHold = null; }
     }
     // A press sends once; holding a number button sends it again and again.
+    //
+    // With a mouse the button acts as it goes down. With a finger it acts as
+    // the finger lifts: a finger that lands on a button and then drags is
+    // scrolling the page, and the browser only says so (pointercancel) after
+    // the press has begun, so acting at once would fire a button on every
+    // scroll. Held still for half a second, a number button starts repeating
+    // either way. Only the main mouse button counts.
+    let remotePending = null;               // a finger is down on this button and nothing has been sent for it yet
     document.querySelectorAll('#rm-keys .rm-key').forEach(el => {
         el.addEventListener('pointerdown', e => {
-            e.preventDefault();
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
             remoteRelease();
-            const act = +el.dataset.act;
-            remoteSend(act);
-            if (!el.dataset.hold || remoteTeaching) return;
+            const act = +el.dataset.act, finger = e.pointerType !== 'mouse';
+            if (finger) remotePending = el; else { e.preventDefault(); remoteSend(act); }
             el.classList.add('down');
-            remoteHold = { el, i: null, t: setTimeout(() => { if (remoteHold) remoteHold.i = setInterval(() => sendCommand('remote', 'act:' + act), 350); }, 500) };
+            const holds = el.dataset.hold && !remoteTeaching;
+            remoteHold = { el, i: null, t: !holds ? null : setTimeout(() => {
+                if (!remoteHold) return;
+                if (remotePending === el) { remotePending = null; remoteSend(act); }
+                remoteHold.i = setInterval(() => sendCommand('remote', 'act:' + act), 350);
+            }, 500) };
         });
-        ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => el.addEventListener(ev, remoteRelease));
+        el.addEventListener('pointerup', () => {
+            if (remotePending === el) { remotePending = null; remoteSend(+el.dataset.act); }
+            remoteRelease();
+        });
+        ['pointerleave', 'pointercancel'].forEach(ev => el.addEventListener(ev, remoteRelease));
+        el.addEventListener('contextmenu', e => { e.preventDefault(); remoteRelease(); });
     });
+    // A held button must never go on repeating because its release was lost:
+    // the window losing focus, or the page being hidden, lets go of it.
+    window.addEventListener('blur', remoteRelease);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) remoteRelease(); });
     </script>
 </body>
 </html>

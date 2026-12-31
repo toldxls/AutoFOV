@@ -212,10 +212,15 @@ EOF
 
 # ESP Web Tools manifest — multi-part flash that leaves the NVS region (0x9000)
 # untouched, so a recovery flash preserves calibration and WiFi settings.
+# new_install_prompt_erase matters for that: without it the flasher erases the
+# WHOLE chip before writing (its default for a device it doesn't recognise),
+# and the settings go with it. With it, the flasher asks, and the page says to
+# answer no.
 cat > "$WT/recovery-manifest.json" <<EOF
 {
   "name": "AutoFOV V12",
   "version": "$VERSION",
+  "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32-S3",
@@ -236,6 +241,7 @@ cat > "$WT/recovery-manifest-16mb.json" <<EOF
 {
   "name": "AutoFOV V12 (FeatherS3[D])",
   "version": "$VERSION",
+  "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32-S3",
