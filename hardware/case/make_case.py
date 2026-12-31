@@ -88,11 +88,12 @@ FEATHER_USB_OUT = 1.6                           # how far its USB socket's shell
 # the joint between the shells can be two 2 mm thicknesses side by side.
 CLR = 0.35                  # air between the board's edge and the walls
 WALL = 4.0                  # side walls
-BACK_T = 3.0                # back wall
-BEZEL_T = 2.4               # the front plate (the old case's was 2.4)
-GLASS_GAP = 0.45            # air between the glass and the bezel (the display's thickness is +/- 0.2)
+BACK_T = 2.0                # back wall (ribbed; it was 3.0 until the owner asked for the case as slim as it can be)
+BEZEL_T = 1.8               # the front plate (the old case's was 2.4)
+GLASS_GAP = 0.35            # air between the glass and the bezel (the display's thickness is +/- 0.2)
 R_OUT = 3.0                 # outside corner radius
-Z_BACK_IN = math.ceil((Z_FEATHER + FEATHER_T + FEATHER_TALLEST + 1.0) * 2) / 2      # inside of the back wall
+FEATHER_AIR = 0.6                               # between the tallest thing on the Feather and the back wall
+Z_BACK_IN = round(Z_FEATHER + FEATHER_T + FEATHER_TALLEST + FEATHER_AIR, 2)         # inside of the back wall
 Z_BACK_OUT = Z_BACK_IN + BACK_T
 Z_BEZEL_IN = Z_GLASS - GLASS_GAP
 Z_FRONT = Z_BEZEL_IN - BEZEL_T
@@ -144,8 +145,9 @@ MAGNET_AIR = 0.35           # between a magnet and its screw head
 # a boss three times the thread's width, closed at its inner end so that a long screw cannot
 # reach the Feather, with a rib to the nearest end wall and one right across the back.
 THREAD_MINOR, THREAD_MAJOR, THREAD_PITCH = 5.03, 6.56, 25.4 / 20
-THREAD_L = 8.0              # how far a screw can go in (tripod screws stand 4.5 to 6.5 mm proud)
-THREAD_CAP = 1.5            # what closes the hole's inner end
+THREAD_L = 7.0              # how far a screw can go in (tripod screws stand 4.5 to 6.5 mm proud). It was 8.0; with the slimmer
+                            # back the boss would have met the big capacitor (7.7 mm tall) that stands under it
+THREAD_CAP = 1.0            # what closes the hole's inner end
 BOSS_D = 22.0
 TRIPOD_AT = (0.0, None)     # x; y is worked out below: as near the middle as the Feather allows
 RIB_T, RIB_DEPTH = 2.5, 6.0

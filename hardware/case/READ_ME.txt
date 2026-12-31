@@ -19,8 +19,14 @@ moves with it. Nothing here has been printed yet.
   make_case.py      the design, with every dimension and the reason for it at the top
   case_page.html    the page case_view.html is made from
 
-Outside it is 71.2 x 90.0 x 31.7 mm, with the Feather on low (5 mm) sockets. It is drawn for a resin printer: the side
-walls are 4 mm, the back 3 mm and the front plate 2.4 mm, and the joint between
+Outside it is 71.2 x 90.0 x 29.2 mm, with the Feather on low (5 mm) sockets. It
+is as thin as these electronics allow: of the 29.2 mm, 24.3 is the stack itself
+(display 4.0, its board 1.6, the gap 2.5, this board 1.6, the Feather's
+underside 7.5 up, the Feather 1.6, and 5.5 allowed for the tallest thing on
+it), and the rest is a 1.8 mm front plate, a 2 mm back and about a millimetre
+of air. The 5.5 is a guess: measure the Feather's tallest part when it comes,
+put it in FEATHER_TALLEST, and the case shrinks to suit. It is drawn for a resin printer: the side
+walls are 4 mm, the back 2 mm with ribs and the front plate 1.8 mm, and the joint between
 the two shells is two 2 mm thicknesses side by side, so there is no thin lip to
 snap off. The files lie back-down and face-down; orient and support them as you
 usually do.
@@ -46,7 +52,7 @@ How it differs from the old case
 
   The tripod thread is printed in the back, 1/4"-20, with the two diameters
   measured from the old case's file (5.03 and 6.56 mm), so it should fit your
-  tripod as that one did. It is 9 mm deep, closed behind so that a long screw
+  tripod as that one did. It is 8 mm deep, closed behind so that a long screw
   cannot reach the Feather, in a boss 22 mm across with a rib to the end wall
   and one right across the back. The old one sat in a boss 7.6 mm square, with
   about half a millimetre of material round the thread.
@@ -102,7 +108,8 @@ What is assumed and should be checked before or after the first print
   * How well four magnets hold on to four screw heads has not been tried.
   * The thread's diameters are the old case's. If the test piece is tight or
     loose on your tripod, change THREAD_MINOR and THREAD_MAJOR together. It is
-    8 mm deep: a tripod screw that stands more than that will bottom.
+    7 mm deep: a tripod screw that stands more than that will bottom. (It
+    cannot be deeper in a case this thin: the board's tall capacitor is under it.)
   * The tripod thread is 16.6 mm above the middle of the back, as the instrument
     is used, because the Feather sits over the middle.
   * Two holes in the back are over the Feather's RESET and BOOT buttons, for a
