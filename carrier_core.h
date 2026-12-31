@@ -33,7 +33,7 @@ struct BoardPins {
   // the all-in-one board only
   int8_t step, dir, drvEn, drvRx, drvTx;
   int8_t shutter, limitA, limitB, vmSense;
-  int8_t ledBlue, ledRed, irRx, qtOff;
+  int8_t drvDiag, ledRed, irRx, qtOff;   // drvDiag: the motor driver's fault and stall line (the blue LED is on the expander)
   // on the Feather itself
   int8_t featherLed;         // its colour LED's data pin
   int8_t featherLedPower;    // the pin that powers that LED (high = on)
@@ -91,7 +91,9 @@ inline Settings defaults() {
 }
 
 // What the board can do, whatever is asked for.
-constexpr uint16_t RUN_MA_MIN = 125, RUN_MA_MAX = 1350, MA_NOTCH = 50;   // 1.35 A RMS is the sense resistors' full scale
+// 1.35 A RMS (1.9 A peak) is the sense resistors' full scale, and about what the driver chip can hold without
+// overheating (its datasheet: 1.4 A RMS for continuous running). The MJKZZ's 1.25 A, a peak figure, is 880 mA here.
+constexpr uint16_t RUN_MA_MIN = 125, RUN_MA_MAX = 1350, MA_NOTCH = 50;
 constexpr uint16_t TIMEOUT_MS_MAX = 5500;                                // the driver's own stand-still timer stops there
 constexpr uint32_t STEP_RATE_MAX = 40000;                                // step pulses a second the interrupt is allowed
 constexpr uint16_t SHOTS_MAX = 9999;

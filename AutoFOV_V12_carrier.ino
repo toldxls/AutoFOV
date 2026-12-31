@@ -67,8 +67,8 @@ static const FeatherMap MAP_UM_S3D      = { 17, 18, 14, 12,  6,  5, 36, 35, 37, 
 
 // The motor driver (TMC2209) and what is fitted round it.
 static const uint32_t TMC_BAUD          = 115200;
-static const uint16_t TMC_FULL_MA_HIGH  = 1352;   // setting 31 with the 0.15 ohm sense resistors, mA RMS
-static const uint16_t TMC_FULL_MA_LOW   = 749;    // the same in the driver's finer low range
+static const uint16_t TMC_FULL_MA_HIGH  = 1352;   // setting 31 with the 0.15 ohm sense resistors, mA RMS: 0.325 V / (0.15 + 0.02 ohm) / root 2
+static const uint16_t TMC_FULL_MA_LOW   = 749;    // the same in the driver's finer low range (0.18 V)
 static const uint8_t  TMC_PWM_FREQ      = 0;      // 0 = about 23 kHz. The default (35 kHz) sits inside the remote receiver's 38 kHz band
 static const uint32_t TMC_REG_GCONF = 0x00, TMC_REG_GSTAT = 0x01, TMC_REG_IFCNT = 0x02, TMC_REG_IOIN = 0x06,
                       TMC_REG_IHOLD_IRUN = 0x10, TMC_REG_TPOWERDOWN = 0x11, TMC_REG_CHOPCONF = 0x6C,
@@ -108,9 +108,10 @@ static struct {
   uint32_t          lastIntervalUs;
   int8_t            lastDir;        // the direction of the last move, for backlash; 0 = not moved yet
 } mot;
-enum : uint8_t { STOP_NONE = 0, STOP_LIMIT_A = 1, STOP_LIMIT_B = 2 };
+enum : uint8_t { STOP_NONE = 0, STOP_LIMIT_A = 1, STOP_LIMIT_B = 2, STOP_DRIVER = 3 };
 
 static hw_timer_t*        g_stepTimer = nullptr;
+static volatile uint8_t   g_diagSeen = 0;         // step pulses in a row that found the driver's fault line up
 static uint32_t           g_stepMask = 0;         // STEP's bit in the GPIO set/clear registers (it is below GPIO 32 on both Feathers)
 static esp_timer_handle_t g_shutterTimer = nullptr;
 static volatile bool      g_shutterHigh = false;
@@ -177,9 +178,10 @@ static uint8_t  irLearn = 0;                      // the button being taught, or
 // The start-up checks.
 enum : uint8_t { CK_PASS = 0, CK_WARN = 1, CK_FAIL = 2, CK_SKIP = 3 };
 enum : uint8_t { CK_FEATHER = 0, CK_TOUCH, CK_TOF, CK_IMU, CK_CHARGER, CK_SUPPLY, CK_DRIVER, CK_ENABLE, CK_DIR,
-                 CK_LIMITS, CK_REMOTE, CK_HEALTH, CK_COUNT };
+                 CK_LIMITS, CK_REMOTE, CK_HEALTH, CK_EXPANDER, CK_COUNT };
 static const char* const CK_NAME[CK_COUNT] = { "Feather", "Touch panel", "Distance sensor", "Accelerometer", "Charger",
-  "Motor supply", "Motor driver", "Driver enable line", "Direction line", "Limit switches", "Remote receiver", "Driver health" };
+  "Motor supply", "Motor driver", "Driver enable line", "Direction line", "Limit switches", "Remote receiver", "Driver health",
+  "I/O expander" };
 static struct { uint8_t state; char detail[72]; } g_check[CK_COUNT];
 
 // The LEDs.
@@ -291,7 +293,7 @@ void boardDetect() {
     g_pins.step = m.a0;      g_pins.dir = m.a1;       g_pins.drvEn = m.d13;
     g_pins.drvRx = m.rx;     g_pins.drvTx = m.tx;
     g_pins.shutter = m.a3;   g_pins.limitA = m.a4;    g_pins.limitB = m.d5;   g_pins.vmSense = m.a5;
-    g_pins.ledBlue = m.d6;   g_pins.ledRed = m.mi;    g_pins.irRx = m.d9;     g_pins.qtOff = m.d12;
+    g_pins.drvDiag = m.d6;   g_pins.ledRed = m.mi;    g_pins.irRx = m.d9;     g_pins.qtOff = m.d12;
     g_pins.miso = -1;                                 // the MI position is the red LED; nothing is read back from the screen
   } else {
     g_pins.tftCs = m.d9;     g_pins.tftRst = m.d6;
@@ -303,8 +305,9 @@ void boardDetect() {
   if (g_pins.antennaSelect >= 0) { digitalWrite(g_pins.antennaSelect, LOW); pinMode(g_pins.antennaSelect, OUTPUT); }   // the on-board antenna
   if (carrier) {
     // Everything that could move the motor, fire the camera or cut power starts in its safe state.
-    const int8_t lows[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledBlue, g_pins.ledRed };
+    const int8_t lows[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledRed };
     for (int8_t p : lows) if (p >= 0) { digitalWrite(p, LOW); pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+    pinMode(g_pins.drvDiag, INPUT_PULLDOWN);              // the driver drives it; pulled down so that no driver reads as no fault
     if (g_pins.tftCs >= 0) { digitalWrite(g_pins.tftCs, HIGH); pinMode(g_pins.tftCs, OUTPUT); digitalWrite(g_pins.tftCs, HIGH); }
     // Coming out of sleep, these pins are still held at the levels they slept
     // at. They are let go only now that each has been set to the same level,
@@ -455,8 +458,19 @@ static void tmcPoll() {
   if (((gs & 1u) || !drv.configured) && !mot.moving) tmcConfigure();
 }
 
-// Driver faults that must stop the motor: too hot, or a shorted winding.
-static bool drvFaulted() { return drv.answering && (drv.status & 0x3Eu) != 0; }
+// Driver faults that must stop the motor: too hot, or a shorted winding. The
+// driver says so twice: on its fault line, at once, and in its status, which
+// is read every half second. Taking the enable line off clears the fault line.
+static bool drvDiagHigh() { return g_pins.drvDiag >= 0 && digitalRead(g_pins.drvDiag) == HIGH; }
+// What the driver last said was wrong, in a few words. Its fault line rises for all of these.
+static const char* drvFaultText() {
+  if (drv.status & 0x02u) return "too hot";
+  if (drv.status & 0x3Cu) return "a motor winding is shorted";
+  if (drv.gstat & 0x04u)  return "its supply sagged";
+  if (drv.gstat & 0x01u)  return "its supply dropped out and it restarted";
+  return "it doesn't say why";
+}
+static bool drvFaulted() { return drvDiagHigh() || (drv.answering && (drv.status & 0x3Eu) != 0); }
 
 static void drvEnable(bool on) {
   if (g_pins.drvEn < 0) return;
@@ -482,6 +496,18 @@ static void ARDUINO_ISR_ATTR railStepIsr() {
     timerAlarm(g_stepTimer, RAIL_IDLE_TICK_US, true, 0);
     return;
   }
+  // The driver's fault line, up on two pulses running (one could be a spike
+  // picked up from the motor's own wiring): it has shut itself off, so stop counting.
+  if (gpio_get_level((gpio_num_t)g_pins.drvDiag) == 1) {
+    if (++g_diagSeen >= 2) {
+      g_diagSeen = 0;
+      mot.moving = false;
+      mot.stopCause = STOP_DRIVER;
+      mot.lastIntervalUs = RAIL_IDLE_TICK_US;
+      timerAlarm(g_stepTimer, RAIL_IDLE_TICK_US, true, 0);
+      return;
+    }
+  } else g_diagSeen = 0;
   const int64_t now = esp_timer_get_time();
   // Held up (the chip was writing its flash, which blocks this interrupt)? The
   // motor has stalled to a stop meanwhile: gather speed again from rest.
@@ -509,7 +535,11 @@ static const char* railRefusal(int dir) {
   if (!drv.answering)   return "The motor driver isn't answering. Is the charger plugged in?";
   if (!drv.configured)  return "The motor driver hasn't taken its settings.";
   if (g_vmMv < VM_MIN_MV) return "The motor supply is too low. It needs a charger that gives 9 V or more.";
-  if (drvFaulted())     return "The motor driver reports a fault (too hot, or a shorted winding).";
+  if (drvFaulted()) {
+    static char why[80];
+    snprintf(why, sizeof(why), "The motor driver reports a fault (%s).", drvFaultText());
+    return why;
+  }
   const bool a = limitPressed(g_pins.limitA), b = limitPressed(g_pins.limitB);
   if (a && b)           return "Both limit switches read pressed. Check the limit cable.";
   if (dir > 0 && a)     return "Limit switch A is pressed: the rail can only go the other way.";
@@ -553,6 +583,7 @@ static bool railMoveBy(int32_t ticks) {
   mot.slack = slack;
   mot.tickPerPulse = g;
   mot.stopCause = STOP_NONE;
+  g_diagSeen = 0;                                        // a spike counted at the end of the last move doesn't count toward this one
   mot.lastPulseUs = esp_timer_get_time();
   mot.lastIntervalUs = 500;
   mot.moving = true;
@@ -723,6 +754,93 @@ static void pdService(uint32_t now) {
   }
 }
 
+// ────────────────────────────────────────────────── the I/O expander ────────
+// A TCA9554 at 0x20: eight slow lines on the I2C bus, for what the Feather has
+// no pin left for. Line 0 lights the blue LED, line 1 can reset the screen
+// (low; it is left an input, which leaves the screen to its own reset chip),
+// line 2 reads the charger's "agreed" line (low = agreed), lines 3 to 7 are
+// spare pads. Every line wakes as an input pulled weakly high.
+// Only loop() talks to it. A write that finds the bus busy is tried again on
+// the next pass, so the LED may lag a moment; nothing else waits on it.
+static const uint8_t XP_ADDR = 0x20, XP_REG_IN = 0, XP_REG_OUT = 1, XP_REG_POL = 2, XP_REG_DIR = 3;
+static const uint8_t XP_DIR = (uint8_t)~(1u << 0);       // the blue LED's line is the one output
+static const uint8_t XP_BLUE = 1u << 0, XP_TFT_RST = 1u << 1, XP_PD_GOOD = 1u << 2;
+static struct { bool present; bool blueWant, blueIs; uint8_t in, misses; uint32_t readMs, lookMs; } xp = { false, false, false, 0xFF, 0, 0, 0 };
+
+static bool xpWriteReg(uint8_t reg, uint8_t v, uint32_t waitMs) {
+  if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(waitMs)) != pdTRUE) return false;
+  Wire.beginTransmission(XP_ADDR);
+  Wire.write(reg);
+  Wire.write(v);
+  const bool ok = Wire.endTransmission() == 0;
+  i2cGive();
+  return ok;
+}
+static bool xpReadReg(uint8_t reg, uint8_t& v) {
+  if (!i2cTake()) return false;
+  Wire.beginTransmission(XP_ADDR);
+  Wire.write(reg);
+  bool ok = Wire.endTransmission(false) == 0 && Wire.requestFrom((int)XP_ADDR, 1) == 1;
+  if (ok) v = (uint8_t)Wire.read();
+  i2cGive();
+  return ok;
+}
+// The blue LED's line low and an output, the rest inputs. The level is set
+// before the direction, so the LED does not flash as the line is taken over.
+// waitMs is how long to wait for the bus: long at start-up, when the sensor
+// tasks are already busy on it, short when looking again from loop().
+static bool xpBegin(uint32_t waitMs) {
+  xp.present = xpWriteReg(XP_REG_OUT, 0x00, waitMs) && xpWriteReg(XP_REG_POL, 0x00, waitMs) && xpWriteReg(XP_REG_DIR, XP_DIR, waitMs);
+  xp.blueIs = false;
+  xp.misses = 0;
+  if (xp.present) xpReadReg(XP_REG_IN, xp.in);
+  return xp.present;
+}
+// A write or read that failed. Three in a row and the chip is taken as gone,
+// so that a stuck bus is not waited on at every pass of loop(); it is looked
+// for again every five seconds.
+static void xpMissed(bool failed) {
+  if (!failed) { xp.misses = 0; return; }
+  if (++xp.misses >= 3) { xp.present = false; xp.misses = 0; }
+}
+static void xpBlue(bool on) { xp.blueWant = on; }
+// For start-up and the way into sleep, where the LED must be right before the next line runs.
+static void xpBlueNow(bool on) {
+  xp.blueWant = on;
+  if (xp.present && xpWriteReg(XP_REG_OUT, on ? XP_BLUE : 0, 40)) xp.blueIs = on;
+}
+static void xpService(uint32_t now) {
+  if (!xp.present) {
+    // Not there at start-up (the bus was busy, or the chip is missing): look again now and then.
+    if (!mot.moving && (uint32_t)(now - xp.lookMs) >= 5000) { xp.lookMs = now; xpBegin(40); }
+    return;
+  }
+  if (xp.blueWant != xp.blueIs) {
+    // The bus busy is not a failure: the write is tried again on the next pass.
+    if (i2cMutex == nullptr || xSemaphoreTake(i2cMutex, 0) == pdTRUE) {
+      Wire.beginTransmission(XP_ADDR);
+      Wire.write(XP_REG_OUT);
+      Wire.write(xp.blueWant ? XP_BLUE : 0);
+      const bool ok = Wire.endTransmission() == 0;
+      i2cGive();
+      if (ok) xp.blueIs = xp.blueWant;
+      xpMissed(!ok);
+    }
+  }
+  if (xp.present && (uint32_t)(now - xp.readMs) >= 1000) {
+    xp.readMs = now;
+    uint8_t v, dir;
+    const bool ok = xpReadReg(XP_REG_IN, v) && xpReadReg(XP_REG_DIR, dir);
+    if (ok) {
+      xp.in = v;
+      // Its lines' directions are checked too: if the chip was ever upset and
+      // went back to all inputs, the LED would be dead until the next start.
+      if (dir != XP_DIR) { xpWriteReg(XP_REG_OUT, xp.blueIs ? XP_BLUE : 0, 40); xpWriteReg(XP_REG_DIR, XP_DIR, 40); }
+    }
+    // A read that only found the bus busy is not counted against the chip.
+  }
+}
+
 static void readSupply() {
   if (g_pins.vmSense < 0) return;
   uint32_t sum = 0;
@@ -815,7 +933,12 @@ static void runChecks(bool full) {
   else if (drv.status & 0x3Cu) ckSet(CK_HEALTH, CK_FAIL, "a motor winding is shorted (flags 0x%02X)", (unsigned)(drv.status & 0x3C));
   else if (drv.gstat & 0x04u)  ckSet(CK_HEALTH, CK_FAIL, "its charge pump is short of voltage");
   else if (drv.status & 0x01u) ckSet(CK_HEALTH, CK_WARN, "running hot (over 120 C inside)");
+  else if (drvDiagHigh())      ckSet(CK_HEALTH, CK_FAIL, "its fault line is up, though its status shows nothing");
   else ckSet(CK_HEALTH, CK_PASS, "no faults");
+
+  // Nothing that moves depends on the expander, so its absence is a warning.
+  if (!xp.present) ckSet(CK_EXPANDER, CK_WARN, "not answering: no blue LED, and the charger's line can't be read");
+  else ckSet(CK_EXPANDER, CK_PASS, "answering; the charger's line says %s", (xp.in & XP_PD_GOOD) ? "not agreed" : "agreed");
 }
 
 // What the red LED says: 0 nothing, 255 on steadily, otherwise that many blinks.
@@ -868,7 +991,7 @@ static void ledService(uint32_t now) {
     if (at >= (uint32_t)g_blueBlinks * 240u) g_blueBlinks = 0;
     else if ((at % 240u) < 120u) blue = !blue;           // a wink shows whether the LED was on or off
   }
-  digitalWrite(g_pins.ledBlue, blue ? HIGH : LOW);
+  xpBlue(blue);
 
   // The Feather's own LED (under the case, for the bench): green all well, amber a warning, red a fault.
   uint8_t worst = CK_PASS;
@@ -963,7 +1086,7 @@ bool sensorsPowerCycle() {
 // that is not held floats: the motor's enable line, the shutter and QT_OFF
 // must not.
 static void sleepPinsHold(bool hold) {
-  const int8_t pins[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledBlue, g_pins.ledRed,
+  const int8_t pins[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledRed,
                           g_pins.lite, g_pins.tftCs };
   for (int8_t p : pins) if (p >= 0) { if (hold) gpio_hold_en((gpio_num_t)p); else gpio_hold_dis((gpio_num_t)p); }
   if (hold) gpio_deep_sleep_hold_en(); else gpio_deep_sleep_hold_dis();
@@ -974,7 +1097,7 @@ static void sleepPinsRelease() { sleepPinsHold(false); }
 // then sleep until the screen is touched or the remote receiver sees anything.
 // Does not come back; waking is a start from the beginning.
 static void sleepPinsAndGo() {
-  const int8_t lows[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledBlue, g_pins.ledRed, g_pins.lite };
+  const int8_t lows[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledRed, g_pins.lite };
   for (int8_t p : lows) if (p >= 0) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
   if (g_pins.tftCs >= 0) { pinMode(g_pins.tftCs, OUTPUT); digitalWrite(g_pins.tftCs, HIGH); }
   sleepPinsHold(true);
@@ -1034,7 +1157,9 @@ static void carrierEndWith(uint8_t how) {
 // Returns only if there is nothing to do, or the power cycle did not happen
 // (then the ordinary restart that follows is the fallback).
 void carrierBeforeRestart() {
-  if (!boardIsCarrier() || g_endHow == END_RESTART) return;
+  if (!boardIsCarrier()) return;
+  xpBlueNow(false);                                      // the expander keeps its lines through a restart: don't leave the LED lit
+  if (g_endHow == END_RESTART) return;
   // Whatever happens next, the motor is off and the settings are kept.
   for (const uint32_t t0 = millis(); mot.moving && (uint32_t)(millis() - t0) < 1500;) delay(5);
   railHalt(false);
@@ -1424,7 +1549,8 @@ bool railHandleTouch(int x, int y) {
 void carrierSetup() {
   if (!boardIsCarrier()) return;
   for (uint8_t i = 0; i < CK_COUNT; i++) ckSet(i, CK_SKIP, "not checked yet");
-  digitalWrite(g_pins.ledBlue, HIGH);                    // on through the checks
+  xpBegin(600);
+  xpBlueNow(true);                                       // on through the checks
   railLoadPrefs();
 
   g_stepMask = 1u << g_pins.step;
@@ -1455,7 +1581,7 @@ void carrierSetup() {
   runChecks(true);
   for (uint8_t i = 0; i < CK_COUNT; i++)
     Serial.printf("[CHECK] %-18s %s  %s\n", CK_NAME[i], g_check[i].state == CK_PASS ? "ok  " : g_check[i].state == CK_WARN ? "warn" : g_check[i].state == CK_FAIL ? "FAIL" : "-   ", g_check[i].detail);
-  digitalWrite(g_pins.ledBlue, LOW);
+  xpBlueNow(false);
   snapPublish();                                         // so the dashboard has something true to read from the start
 }
 
@@ -1533,9 +1659,15 @@ void carrierLoop() {
     mot.stopCause = STOP_NONE;
     const bool wasStack = g_seq.running();
     stackAbort();
-    g_posLost = true;                                    // the board switched the driver off there: the motor let go
+    g_posLost = true;                                    // the driver was switched off there, or shut itself off: the motor let go
     g_faultLatched = true;
     g_lash = rail::Lash(); g_lashPlanned = 0;            // and where the screw sits in its backlash is anyone's guess
+    if (c == STOP_DRIVER) {
+      tmcPoll();                                         // what it says is wrong, for the checks and the message
+      const char* why = drvFaultText();
+      drvEnable(false);                                  // which also lets its fault line down
+      railNote("Stopped%s: the motor driver shut itself off (%s). Set Start and End again.", wasStack ? " during a stack" : "", why);
+    } else
     railNote("Stopped at limit switch %s%s. Move off it the other way, then set Start and End again.", c == STOP_LIMIT_A ? "A" : "B", wasStack ? " during a stack" : "");
   }
 
@@ -1584,6 +1716,7 @@ void carrierLoop() {
     runChecks(false);
   }
   ledService(now);
+  xpService(now);
 
   // Settings changed a moment ago are written once things are still (a flash write holds the step interrupt up).
   if (g_prefsDirty && !mot.moving && !g_seq.running() && (uint32_t)(now - g_prefsEditMs) > 1500) railSavePrefs();

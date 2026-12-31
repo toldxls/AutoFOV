@@ -296,7 +296,7 @@ BoardPins g_pins = {
   /* trigLed, camTrig, irLed           */ A3, A4, 12,
   /* step, dir, drvEn, drvRx, drvTx    */ -1, -1, -1, -1, -1,
   /* shutter, limitA, limitB, vmSense  */ -1, -1, -1, -1,
-  /* ledBlue, ledRed, irRx, qtOff      */ -1, -1, -1, -1,
+  /* drvDiag, ledRed, irRx, qtOff      */ -1, -1, -1, -1,
   /* featherLed, its power, antenna    */ 33, 21, -1 };
 BoardInfo g_board = {};
 #define CAMERA_TRIGGER_PIN (g_pins.camTrig)   // hand-wired only (-1 on the all-in-one board)
