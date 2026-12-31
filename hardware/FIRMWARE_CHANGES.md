@@ -147,6 +147,33 @@ The other fifteen buttons are not set. Two ways to set them:
 2. Type the codes into `irDefaultCodes()` at the top of
    `AutoFOV_V12_carrier.ino`. The RAIL panel shows the last code received.
 
+## The REMOTE panel and the RM4 mini
+
+The dashboard has a REMOTE panel with the MJKZZ remote's twenty buttons, laid
+out for a phone. What a press does depends on the instrument:
+
+- **On the all-in-one board** it does the same as that button on the real
+  remote. Nothing is sent by infrared.
+- **On the hand-wired instrument** it sends that button's code to the MJKZZ
+  controller. The code can go out through the instrument's own infrared LED,
+  through a Broadlink RM4 mini on the same WiFi, or both; pick which on the
+  panel ("route"). If the RM4 is chosen and doesn't take a code, the LED sends
+  it instead.
+
+Both use one table of codes (kept on the device), so a button taught once is
+known to both. On the hand-wired instrument, teaching goes through the RM4's
+own learning: tap TEACH, tap a button on the panel, then point the real remote
+at the RM4 and press it. A code can also be typed in.
+
+The RM4 has to be **unlocked** in the Broadlink app (the device, "...", Lock
+device off), or it refuses to be signed in to. The panel says so when it finds
+a locked one.
+
+The code is in `AutoFOV_V12_rm4.ino` and `broadlink_core.h` (the packets, with
+no hardware in it, checked byte for byte against python-broadlink by
+`bash tools/test_broadlink_core.sh`). As of 12/30/26 it has not sent anything
+through a real RM4.
+
 ## Bringing a board up
 
 Do these in order. Keep the RUN link (JP3) **open** until step 6.

@@ -2466,6 +2466,11 @@
                      onclick="sendCommand('ir','capture')" title="Take a picture">
                     <svg width="19" height="15" style="vertical-align:-2px; margin-right:5px;"><use href="#ico-camera"/></svg>CAPTURE
                 </div>
+                <div id="btn-remote" class="gfx-btn"
+                     style="width: 80px; height: 32px; font-size: 12px;
+                            letter-spacing: 0.6px; background-color: #2a4a8a;"
+                     onclick="remoteOpen()" title="The MJKZZ remote's buttons, on this screen">REMOTE
+                </div>
                 <div id="btn-rail" class="gfx-btn"
                      style="display:none; width: 80px; height: 32px; font-size: 12px;
                             letter-spacing: 0.6px; background-color: #0c5a52;"
@@ -2477,6 +2482,103 @@
         </div>
     </div><!-- end hardware-bezel -->
     </div><!-- end bezel-scroller -->
+
+    <!-- ===== REMOTE: the MJKZZ remote on the phone. Every button of the real
+         one. On the hand-wired instrument a button sends that button's code,
+         through a Broadlink RM4 mini on the same WiFi, the board's own LED, or
+         both. On the all-in-one board it just does the action. Polls
+         GET /remote while open; sends {remote: "..."} commands. -->
+    <style>
+      #remote-panel { display:none; position:fixed; inset:0; z-index:420; background:#06120f; color:#cfe7df;
+        font-family:monospace; flex-direction:column; }
+      #remote-panel.open { display:flex; }
+      #rm-head { flex:0 0 auto; display:flex; align-items:center; gap:12px; padding:9px 16px; background:#0c2b2e; border-bottom:1px solid #1f3a33; }
+      #rm-title { color:#00c8b4; font-weight:bold; letter-spacing:1px; font-size:14px; }
+      #rm-via { flex:1 1 auto; text-align:center; font-size:12px; color:#9fe6cf; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      #rm-note { flex:0 0 auto; padding:7px 16px; font-size:12px; color:#ffd58a; background:#14211c; border-bottom:1px solid #1f3a33; min-height:15px; }
+      #rm-body { flex:1 1 auto; overflow:auto; padding:14px; display:grid; gap:14px; align-content:start;
+        grid-template-columns:repeat(auto-fit, minmax(310px, 1fr)); }
+      #rm-keys { display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; max-width:380px; margin:0 auto; }
+      .rm-key { cursor:pointer; user-select:none; -webkit-user-select:none; touch-action:manipulation; aspect-ratio:1 / 1; border-radius:50%;
+        display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:17px; font-weight:bold; color:#03262a;
+        background:#22e6ee; box-shadow:inset 0 2px 0 rgba(255,255,255,0.45), inset 0 -3px 5px rgba(0,0,0,0.25), 0 2px 3px rgba(0,0,0,0.5); position:relative; }
+      .rm-key small { font-size:9px; font-weight:normal; opacity:0.75; margin-top:1px; }
+      .rm-key:active, .rm-key.down { transform:translateY(2px); filter:brightness(0.85); }
+      .rm-key.blue { background:#1838e8; color:#fff; } .rm-key.yellow { background:#ffe600; color:#1838e8; }
+      .rm-key.red { background:#f01828; color:#fff; } .rm-key.plain { background:#dfe9e6; color:#101820; }
+      .rm-key.stop { background:#ffc400; color:#e01020; font-size:24px; } .rm-key.start { background:#ffb000; color:#e01020; font-size:22px; }
+      .rm-key.wide { grid-column:span 2; aspect-ratio:auto; border-radius:34px; height:68px; }
+      .rm-key.unset { opacity:0.38; }
+      .rm-key.learn { outline:3px solid #ffd58a; outline-offset:2px; opacity:1; }
+      #remote-panel.teach .rm-key { outline:1px dashed #ffd58a; outline-offset:2px; }
+      .rm-dev { display:flex; align-items:center; gap:8px; font-size:12px; padding:6px 8px; border:1px solid #1f3a33; border-radius:6px; margin:5px 0; }
+      .rm-dev b { flex:1 1 auto; font-weight:normal; color:#eafff8; }
+      .rm-dev i { font-style:normal; color:#7a958c; font-size:11px; }
+      .rm-warn { color:#ffaa00; font-size:11.5px; line-height:1.45; margin:6px 0; }
+    </style>
+    <div id="remote-panel">
+      <div id="rm-head">
+        <div id="rm-title">REMOTE</div>
+        <div id="rm-via">&mdash;</div>
+        <div id="rm-teach" class="rl-btn rl-quiet" onclick="remoteTeach()" title="Teach the buttons their codes">TEACH</div>
+        <div class="rl-btn rl-quiet" onclick="remoteClose()" title="Close">X</div>
+      </div>
+      <div id="rm-note"></div>
+      <div id="rm-body">
+
+        <div class="rl-card">
+          <div id="rm-keys">
+            <div class="rm-key yellow" data-act="13" title="MAIN menu page">MN<small></small></div>
+            <div class="rm-key yellow" data-act="14" title="PARAM menu page">PM<small></small></div>
+            <div class="rm-key yellow" data-act="15" title="TIME menu page">TK<small></small></div>
+            <div class="rm-key plain"  data-act="18" title="Copy the position into Start or End">=<small></small></div>
+            <div class="rm-key blue"   data-act="9"  title="Menu up">&#9650;<small></small></div>
+            <div class="rm-key blue"   data-act="10" title="Menu down">&#9660;<small></small></div>
+            <div class="rm-key plain"  data-act="11" title="Go to the Start position">SP<small></small></div>
+            <div class="rm-key plain"  data-act="12" title="Go to the End position">EP<small></small></div>
+            <div class="rm-key" data-act="3" data-hold="1" title="-100, or run back">-100<small></small></div>
+            <div class="rm-key" data-act="5" data-hold="1" title="-10">-10<small></small></div>
+            <div class="rm-key" data-act="7" data-hold="1" title="-1">-1<small></small></div>
+            <div class="rm-key red"    data-act="19" style="font-size:13px;" title="Recall the saved settings">LOAD<small></small></div>
+            <div class="rm-key" data-act="4" data-hold="1" title="+100, or run forward">+100<small></small></div>
+            <div class="rm-key" data-act="6" data-hold="1" title="+10">+10<small></small></div>
+            <div class="rm-key" data-act="8" data-hold="1" title="+1">+1<small></small></div>
+            <div class="rm-key red"    data-act="20" style="font-size:13px;" title="Save the settings">SAVE<small></small></div>
+            <div class="rm-key plain wide" data-act="16" title="Take a picture">PICTURE<small></small></div>
+            <div class="rm-key plain wide" data-act="17" title="Focus">FOCUS<small></small></div>
+            <div class="rm-key start wide" data-act="2" title="Start the stack">&#9654;&#9614;<small></small></div>
+            <div class="rm-key stop wide"  data-act="1" title="Stop everything">&#9632;<small></small></div>
+          </div>
+          <div class="rl-hint" style="text-align:center;">Hold a number button to keep sending it. A faded button has no code yet: tap TEACH.</div>
+        </div>
+
+        <div class="rl-card" id="rm-sender">
+          <div class="rl-k">How the codes go out</div>
+          <div class="rl-row"><label>Send with</label><select id="rm-route" onchange="sendCommand('remote','route:' + this.value); setTimeout(remotePoll, 150);">
+            <option value="0">the AutoFOV's own LED</option><option value="1">the RM4 mini</option><option value="2">both</option></select></div>
+          <div class="rl-row"><span class="rl-l">RM4 in use</span><span id="rm-inuse" class="rl-v">&mdash;</span></div>
+          <div id="rm-lock" class="rm-warn" style="display:none;">This RM4 is locked, so it won't take orders from anything but Broadlink's own app.
+            In the Broadlink app open the device, tap the "..." menu, and turn <b>Lock device</b> off. Then tap Find again.</div>
+          <div class="rl-two" style="margin:8px 0;">
+            <div class="rl-btn rl-quiet" onclick="sendCommand('remote','find'); setTimeout(remotePoll, 1100);">Find RM4s on the network</div>
+            <div class="rl-btn rl-quiet" onclick="sendCommand('remote','drop'); setTimeout(remotePoll, 150);">Stop using the RM4</div>
+          </div>
+          <div id="rm-found"></div>
+          <div class="rl-hint">With the RM4 chosen, a code it doesn't take is sent by the AutoFOV's own LED instead, so a STOP is never lost.</div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Teaching the buttons</div>
+          <div id="rm-teachhelp" class="rl-hint" style="margin-top:0;"></div>
+          <div class="rl-row" style="margin-top:10px;"><label>Or type one in</label>
+            <select id="rm-codekey"></select><input id="rm-codeval" placeholder="0x0D" style="flex:0 0 64px;">
+            <div class="rl-btn rl-quiet" onclick="remoteTypeCode()">Set</div></div>
+          <div class="rl-hint">Five codes were known already (START, STOP, +1, -1, PICTURE). The +1 and -1 are a guess at which buttons
+            0x47 and 0x43 are: teach those two to be sure.</div>
+        </div>
+
+      </div>
+    </div>
 
     <!-- ===== RAIL: the all-in-one board's focus rail. Shown only when the
          device says it is on that board (state "carrier"). A full-window
@@ -17134,6 +17236,103 @@
     document.querySelectorAll('#rail-panel [data-set]').forEach(el => {
         el.addEventListener('change', () => { if (el.value !== '') railCmd('set:' + el.dataset.set + '=' + el.value); });
         el.addEventListener('keydown', e => { if (e.key === 'Enter') el.blur(); });
+    });
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // REMOTE — the MJKZZ remote's buttons. The device owns the codes and does
+    // the sending (through an RM4 mini, its own LED, or both); this shows
+    // GET /remote and sends {remote: "..."} commands.
+    // ─────────────────────────────────────────────────────────────────────────
+    let remoteTimer = null, remoteBusy = false, remoteTeaching = false, remoteLast = null, remoteHold = null;
+    function remoteOpen() {
+        document.getElementById('remote-panel').classList.add('open');
+        remotePoll();
+        if (!remoteTimer) remoteTimer = setInterval(remotePoll, 500);
+    }
+    function remoteClose() {
+        document.getElementById('remote-panel').classList.remove('open');
+        if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; }
+        if (remoteTeaching) remoteTeach();
+        remoteRelease();
+    }
+    function remoteTeach() {
+        remoteTeaching = !remoteTeaching;
+        document.getElementById('remote-panel').classList.toggle('teach', remoteTeaching);
+        const b = document.getElementById('rm-teach');
+        b.innerText = remoteTeaching ? 'DONE TEACHING' : 'TEACH';
+        b.style.background = remoteTeaching ? '#5a4300' : '';
+        if (!remoteTeaching && remoteLast && remoteLast.learn) sendCommand('remote', 'learn:0');
+        if (remoteLast) remoteRender(remoteLast);
+    }
+    function remoteTypeCode() {
+        const a = document.getElementById('rm-codekey').value, t = document.getElementById('rm-codeval').value.trim().replace(/^0x/i, '');
+        if (!/^[0-9a-fA-F]{1,2}$/.test(t)) { document.getElementById('rm-note').innerText = 'A code is one or two hex digits, like 0D.'; return; }
+        sendCommand('remote', 'code:' + a + '=' + t);
+        document.getElementById('rm-codeval').value = '';
+        setTimeout(remotePoll, 150);
+    }
+    async function remotePoll() {
+        if (remoteBusy) return;
+        remoteBusy = true;
+        try {
+            const r = await calioAuthedFetch('/remote', { cache: 'no-store', timeoutMs: 3000, silent: true });
+            if (r.ok) remoteRender(await r.json());
+        } catch (e) { /* the next tick tries again */ } finally { remoteBusy = false; }
+    }
+    function remoteRender(s) {
+        remoteLast = s;
+        const g = id => document.getElementById(id), hex = v => '0x' + v.toString(16).toUpperCase().padStart(2, '0');
+        const code = {};
+        s.codes.forEach(k => { code[k.a] = k; });
+        document.querySelectorAll('#rm-keys .rm-key').forEach(el => {
+            const k = code[+el.dataset.act] || {};
+            // On the all-in-one board a button works whether or not its code is known: it is done, not sent.
+            el.classList.toggle('unset', k.c === undefined && !s.carrier);
+            el.classList.toggle('learn', s.learn === +el.dataset.act);
+            el.lastElementChild.innerText = s.learn === +el.dataset.act ? 'press it' : (k.c === undefined ? '' : hex(k.c));
+        });
+        g('rm-note').innerText = s.note || '';
+        const rm = s.rm4;
+        g('rm-sender').style.display = s.carrier ? 'none' : '';
+        if (s.carrier) g('rm-via').innerText = 'This board is the controller: a button just does it';
+        else g('rm-via').innerText = 'Sending with ' + (s.route === 0 ? "the AutoFOV's own LED" : s.route === 1 ? 'the RM4 mini' : 'the RM4 mini and the LED') +
+            (s.route && rm.chosen && rm.locked ? ' (locked: the LED is doing it)' : '');
+        if (document.activeElement !== g('rm-route')) g('rm-route').value = String(s.route);
+        g('rm-inuse').innerText = !rm.chosen ? 'none picked' :
+            (rm.name || 'RM4') + ' at ' + rm.ip + (rm.locked ? ' · locked' : rm.signedIn ? ' · signed in' : rm.err ? ' · not answering' : '') +
+            (rm.sent || rm.failed ? ' · ' + rm.sent + ' sent' + (rm.failed ? ', ' + rm.failed + ' failed' : '') : '');
+        g('rm-lock').style.display = rm.chosen && rm.locked ? '' : 'none';
+        g('rm-found').innerHTML = !s.wifi ? '<div class="rm-warn">WiFi is not connected.</div>' : s.found.map(d =>
+            '<div class="rm-dev"><b>' + campickEsc(d.name || 'Broadlink device') + '</b><i>' + campickEsc(d.ip) + ' · …' + campickEsc(d.mac) +
+            (d.locked ? ' · locked' : '') + '</i>' + (d.inUse ? '<i style="color:#3ddc84;">in use</i>' :
+            '<div class="rl-btn rl-quiet" style="padding:4px 10px;" onclick="sendCommand(\'remote\',\'use:' + d.i + '\'); setTimeout(remotePoll, 700);">Use</div>') + '</div>').join('');
+        g('rm-teachhelp').innerText = s.carrier
+            ? 'Tap TEACH, tap a button here, then press that button on the MJKZZ remote, pointed at this board.'
+            : (rm.chosen && !rm.locked
+                ? 'Tap TEACH, tap a button here, then press that button on the MJKZZ remote, pointed at the RM4. The RM4 does the listening.'
+                : 'Teaching needs an RM4 that is picked and unlocked: it does the listening. Until then, codes can be typed in below.');
+        const sel = g('rm-codekey');
+        if (!sel.options.length) s.codes.forEach(k => { const o = document.createElement('option'); o.value = k.a; o.innerText = k.n; sel.appendChild(o); });
+    }
+    function remoteSend(act) {
+        sendCommand('remote', (remoteTeaching ? 'learn:' : 'act:') + act);
+        setTimeout(remotePoll, 200);
+    }
+    function remoteRelease() {
+        if (remoteHold) { clearTimeout(remoteHold.t); clearInterval(remoteHold.i); remoteHold.el.classList.remove('down'); remoteHold = null; }
+    }
+    // A press sends once; holding a number button sends it again and again.
+    document.querySelectorAll('#rm-keys .rm-key').forEach(el => {
+        el.addEventListener('pointerdown', e => {
+            e.preventDefault();
+            remoteRelease();
+            const act = +el.dataset.act;
+            remoteSend(act);
+            if (!el.dataset.hold || remoteTeaching) return;
+            el.classList.add('down');
+            remoteHold = { el, i: null, t: setTimeout(() => { if (remoteHold) remoteHold.i = setInterval(() => sendCommand('remote', 'act:' + act), 350); }, 500) };
+        });
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => el.addEventListener(ev, remoteRelease));
     });
     </script>
 </body>

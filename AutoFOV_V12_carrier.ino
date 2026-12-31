@@ -571,6 +571,20 @@ static void railSavePrefs() {
 }
 static void railTouched() { g_prefsDirty = true; g_prefsEditMs = millis(); }
 
+// The remote's code table is shared with the REMOTE panel (rm4 tab): on the
+// hand-wired instrument these are the codes it SENDS to the MJKZZ controller,
+// on the all-in-one board the codes it listens for.
+void remoteCodesLoad() { railLoadPrefs(); }
+uint16_t remoteCodeGet(uint8_t act) { return act < rail::ACT_COUNT ? g_irCode[act] : rail::IR_NO_CODE; }
+void remoteCodeSet(uint8_t act, uint16_t code) {
+  if (act == 0 || act >= rail::ACT_COUNT) return;
+  if (code != rail::IR_NO_CODE)
+    for (uint8_t a = 1; a < rail::ACT_COUNT; a++) if (g_irCode[a] == code) g_irCode[a] = rail::IR_NO_CODE;   // a code means one button
+  g_irCode[act] = code;
+  if (boardIsCarrier()) railTouched(); else railSavePrefs();   // nothing moves on the hand-wired instrument: save at once
+}
+uint8_t carrierLearning() { return irLearn; }
+
 // ─────────────────────────────────────────────────────── the charger ────────
 static bool i2cTake() { return i2cMutex == nullptr || xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(40)) == pdTRUE; }
 static void i2cGive() { if (i2cMutex) xSemaphoreGive(i2cMutex); }

@@ -2266,6 +2266,15 @@ static void startFullServer() {
         req->send(200, "application/json", out);
     });
 
+    // GET /remote — the REMOTE panel: which sender is in use, the RM4 mini's
+    // state, the Broadlink devices last found, and the code each of the MJKZZ
+    // remote's buttons has. Read from a copy loop() keeps for it (rm4Json).
+    httpServer.on("/remote", HTTP_GET, [](AsyncWebServerRequest* req) {
+        if (!apiAuthed(req)) { req->send(403, "text/plain", "Forbidden"); return; }
+        String out; rm4Json(out);
+        req->send(200, "application/json", out);
+    });
+
     // GET /diag — V12.5 boot/crash diagnostics. Its OWN JSON doc, deliberately
     // NOT folded into buildFullStateJson (keeps that 4096 budget untouched).
     // Reading g_rtc here (Core 0/AsyncTCP) is a plain memory read; the ring is a
@@ -3806,6 +3815,11 @@ static void handleWifiCommand(const char* key, const char* val) {
     // ── The rail, on the all-in-one board (carrier tab). One word, or name:value.
     } else if (strcmp(key, "rail") == 0) {
         carrierCommand(val);
+
+    // ── The REMOTE panel and the RM4 mini (rm4 tab). These wait for the RM4's
+    //    answer, about 50 ms, like the infrared sends below.
+    } else if (strcmp(key, "remote") == 0) {
+        rm4Command(val);
 
     } else if (strcmp(key, "ir") == 0) {
         if      (strcmp(val, "start")   == 0) irSendStart();

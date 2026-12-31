@@ -47,7 +47,7 @@ VERSION_PATCH_BASE = 348
 # (tools/build.sh is deliberately not listed: a size-gate or message edit must
 # not bump the version; an FQBN change always lands with a source change, and
 # release.sh's same-version guard diffs build.sh as the backstop.)
-FIRMWARE_PATHS = 'AutoFOV_V12.ino AutoFOV_V12_wifi.ino AutoFOV_V12_carrier.ino carrier_core.h data/index.html data/FreeSans7pt7b.h tools/partitions.csv build_opt.h'
+FIRMWARE_PATHS = 'AutoFOV_V12.ino AutoFOV_V12_wifi.ino AutoFOV_V12_carrier.ino AutoFOV_V12_rm4.ino carrier_core.h broadlink_core.h data/index.html data/FreeSans7pt7b.h tools/partitions.csv build_opt.h'
 # ─────────────────────────────────────────────────────────────────────────────
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')

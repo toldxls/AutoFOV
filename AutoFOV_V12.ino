@@ -39,6 +39,9 @@
 #include <driver/gpio.h>
 #include "soc/gpio_struct.h"
 #include "carrier_core.h"  // the all-in-one board: its types, and the rail's arithmetic (tested on a computer)
+#include <WiFiUdp.h>       // the RM4 mini (rm4 tab) is spoken to over UDP
+#include <mbedtls/aes.h>   // and its packets are AES-encrypted
+#include "broadlink_core.h" // building and reading those packets (tested on a computer)
 
 #include <IRremoteESP8266.h>   // patched3: IR LED transmit for the MJKZZ remote
 #include <IRsend.h>   // build_opt.h (sketch root) sets -D_IR_ENABLE_DEFAULT_=false -DSEND_NEC=true:
@@ -312,6 +315,18 @@ bool railStartStack();
 bool railStackRunning();
 void railDrawScreen();
 bool railHandleTouch(int x, int y);
+void railAction(uint8_t act);
+void remoteCodesLoad();
+uint16_t remoteCodeGet(uint8_t act);
+void remoteCodeSet(uint8_t act, uint16_t code);
+uint8_t carrierLearning();
+// The rm4 tab's entry points (AutoFOV_V12_rm4.ino): the MJKZZ codes go out
+// through a Broadlink RM4 mini, the board's own LED, or both.
+void rm4Setup();
+void rm4Loop();
+void rm4Command(const char* val);
+void rm4Json(String& out);
+void mjkzzSendCode(uint8_t command);
 // The trigger LED is wired LED-to-pin with no resistor and dimmed by PWM. It
 // must never be written on the all-in-one board, where that pin fires the camera.
 inline void trigLedWrite(int v) { if (g_pins.trigLed >= 0) analogWrite(g_pins.trigLed, v); }
@@ -1819,7 +1834,7 @@ uint8_t  irStopBurstLeft   = 0;
 uint32_t irStopBurstNextMs = 0;
 void irSendStop() {
   if (boardIsCarrier()) { railStop(); return; }          // the all-in-one board is the controller: nothing to send
-  irLed.sendNEC(IR_MJKZZ_STOP);
+  mjkzzSendCode(0x09);                                   // IR_MJKZZ_STOP, by the chosen sender
   mjkzzStackActive  = false;
   irStopBurstLeft   = IR_STOP_BURST - 1;
   irStopBurstNextMs = millis() + IR_STOP_BURST_GAP_MS;
@@ -1827,14 +1842,15 @@ void irSendStop() {
 void irSendStart() {
   if (boardIsCarrier()) { railStartStack(); return; }
   irStopBurstLeft = 0;                       // don't let a late STOP frame follow the START
-  irLed.sendNEC(IR_MJKZZ_START);
+  mjkzzSendCode(0x0D);                       // IR_MJKZZ_START
   mjkzzStackActive = true;                   // web buttons sync via telemetry
 }
 // UP (2), DOWN (3) or CAPTURE (4): sent to the MJKZZ by infrared, or done
 // directly on the all-in-one board.
 void irSendButton(int idx) {
   if (boardIsCarrier()) { carrierIrButton(idx); return; }
-  if (idx >= 2 && idx <= 4) irLed.sendNEC(irCodes[idx]);
+  static const uint8_t COMMAND[5] = { 0x0D, 0x09, 0x47, 0x43, 0x08 };   // the command byte inside each of irCodes[]
+  if (idx >= 2 && idx <= 4) mjkzzSendCode(COMMAND[idx]);
 }
 
 // V12.3: name of the calibration shown on the CAL_SUCCESS screen. Set by a
@@ -6707,6 +6723,7 @@ void setup() {
     irLed.begin();                             // patched3: IR LED transmitter (GPIO 12)
   }
   carrierSetup();                              // the all-in-one board's motor driver, remote receiver and start-up checks
+  rm4Setup();                                  // which RM4 mini to send through, if any, and the remote's codes
   attachInterrupt(digitalPinToInterrupt(TOUCH_INT_PIN), touchISR, FALLING);
   
   lastActivityTime = millis();
@@ -7389,10 +7406,11 @@ void loop() {
   }
 
   carrierLoop();   // the rail: remote, stack sequence, driver health, LEDs (nothing on the hand-wired instrument)
+  rm4Loop();       // teaching a button through the RM4, and the REMOTE panel's copy of the state
 
   // Rest of a STOP burst (see irSendStop).
   if (irStopBurstLeft && (int32_t)(millis() - irStopBurstNextMs) >= 0) {
-    irLed.sendNEC(IR_MJKZZ_STOP);
+    mjkzzSendCode(0x09);
     irStopBurstLeft--;
     irStopBurstNextMs = millis() + IR_STOP_BURST_GAP_MS;
   }
