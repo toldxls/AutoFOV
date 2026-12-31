@@ -37,6 +37,8 @@
 #include <esp_flash.h>     // the real size of the flash chip: one of the two things the Feather is told apart by
 #include <esp_timer.h>     // the shutter pulse's one-shot timer, and microsecond stamps in the carrier tab's interrupts
 #include <driver/gpio.h>
+#include <driver/rtc_io.h> // the all-in-one board's sleep: pull-ups on the two lines that wake it
+#include <esp_sleep.h>
 #include "soc/gpio_struct.h"
 #include "carrier_core.h"  // the all-in-one board: its types, and the rail's arithmetic (tested on a computer)
 #include <WiFiUdp.h>       // the RM4 mini (rm4 tab) is spoken to over UDP
@@ -310,6 +312,9 @@ void carrierIrButton(int idx);
 void carrierCommand(const char* val);
 void carrierJson(String& out);
 bool carrierShutterHigh();
+uint8_t carrierTakeStackEnd();
+bool sensorsPowerCycle();
+void carrierBeforeRestart();
 void railStop();
 bool railStartStack();
 bool railStackRunning();
@@ -1071,6 +1076,7 @@ RTC_NOINIT_ATTR RtcResilience g_rtc;
 // esp_reset_reason_t values.
 #define DIAG_REASON_ROLLBACK    100   // F1 auto-rollback flipped the boot partition
 #define DIAG_REASON_SENSOR_WDT  101   // F3 sensor-heartbeat stall → self-heal reboot
+#define DIAG_REASON_PWRCYCLE_FAIL 102 // all-in-one board: a power cycle was asked for and the power never went
 
 // F2: persisted ring of recent boot/crash records (NVS namespace "diag").
 // NOTE: growing this struct changes sizeof — the reader skips size-mismatched
@@ -1099,6 +1105,7 @@ static const char* diagReasonStr(uint8_t r) {
   switch (r) {
     case DIAG_REASON_ROLLBACK:   return "AUTO-ROLLBACK";
     case DIAG_REASON_SENSOR_WDT: return "SENSOR-STALL WDT";
+    case DIAG_REASON_PWRCYCLE_FAIL: return "PWR-CYCLE FAILED";
     case ESP_RST_POWERON:  return "POWERON";
     case ESP_RST_EXT:      return "EXT-RESET";
     case ESP_RST_SW:       return "SW-RESTART";
@@ -4972,7 +4979,7 @@ bool tofFullReinit() {
 // stop/start re-references a healthy one).
 void tofProbeRun(bool tryRestart) {
   TofProbe p; memset(&p, 0, sizeof p);
-  p.lines = (gpio_get_level((gpio_num_t)SDA) ? 1 : 0) | (gpio_get_level((gpio_num_t)SCL) ? 2 : 0);
+  p.lines = (gpio_get_level((gpio_num_t)g_pins.sda) ? 1 : 0) | (gpio_get_level((gpio_num_t)g_pins.scl) ? 2 : 0);
   Wire.beginTransmission(0x29);
   p.ack = Wire.endTransmission();
   const uint16_t regs[7] = { VL53L4CX_IDENTIFICATION__MODEL_ID, VL53L4CX_IDENTIFICATION__MODULE_TYPE,
@@ -6357,6 +6364,10 @@ void setup() {
     // F2 — record why the LAST run ended. Prefer a synthetic reason our own code
     // stashed (rollback / sensor-WDT); else the hardware reset reason. Uptime +
     // min-heap come from the periodic snapshot loop() wrote during that run.
+    // A power cycle of the all-in-one board leaves a "it failed" note behind
+    // in case the power never goes. If this start is a power-on, it went.
+    if (g_rtc.pendingReasonCode == DIAG_REASON_PWRCYCLE_FAIL && (rr == ESP_RST_POWERON || rr == ESP_RST_BROWNOUT))
+      g_rtc.pendingReasonCode = 0;
     uint8_t reason = g_rtc.pendingReasonCode ? (uint8_t)g_rtc.pendingReasonCode : (uint8_t)rr;
     const esp_partition_t* run = esp_ota_get_running_partition();
     DiagEntry e = {0};
@@ -6695,7 +6706,8 @@ void setup() {
     armTofRelock();          // cold boot → mark cold + schedule auto cure
     {                        // soft restart: sensor stayed powered — no warm-up window
       esp_reset_reason_t rr = esp_reset_reason();
-      if (rr != ESP_RST_POWERON && rr != ESP_RST_BROWNOUT)
+      // (Waking from sleep counts as a power-on here: ranging was stopped for the whole sleep.)
+      if (rr != ESP_RST_POWERON && rr != ESP_RST_BROWNOUT && rr != ESP_RST_DEEPSLEEP)
         tofColdStartMs.store(0, std::memory_order_release);
     }
     imuSetup();              // V12: bring up the LSM6DSOX on the same I²C bus
@@ -7188,6 +7200,16 @@ void loop() {
       } else if (tofFaultOpen && g_tofFault.reinits < 255) {
         g_tofFault.reinits++;
       }
+      // The all-in-one board can do what the hand-wired instrument cannot: cut
+      // the sensor's power. A sensor still silent after three full re-inits
+      // gets that, once in an episode. (Refused while the rail is busy; it is
+      // then tried again at the next re-init.)
+      static bool tofPowerTried = false;
+      if (first) tofPowerTried = false;
+      if (boardIsCarrier() && !tofPowerTried && tofFaultOpen && g_tofFault.reinits >= 3) {
+        Serial.println("[TOF] still silent after three re-inits: cutting the sensors' power");
+        tofPowerTried = sensorsPowerCycle();
+      }
     }
     // mutex busy → retry next pass
   }
@@ -7497,14 +7519,24 @@ void loop() {
     registerActivity();
   }
 
-  // On the all-in-one board the firmware knows a stack is still running, so a
-  // long wait or exposure between pictures is not mistaken for its end.
-  if (isSequenceActive && boardIsCarrier() && railStackRunning()) lastPulseTime = millis();
+  // With the MJKZZ a stack's end has to be worked out: enough shutter pulses,
+  // then five seconds of silence. On the all-in-one board the firmware runs
+  // the stack itself and says how it ended (1 finished, 2 stopped), so the
+  // silence rule is set aside while a stack is running (a long wait or
+  // exposure is not its end) and a finished stack counts however short it
+  // was. Pictures taken outside a stack still end by the silence rule.
+  bool sequenceOver   = isSequenceActive && ((unsigned long)(millis() - lastPulseTime) >= SILENCE_DURATION);
+  bool sequenceWasRun = (unsigned long)(lastPulseTime - firstPulseTime) >= MIN_ACTIVE_DURATION;
+  if (boardIsCarrier()) {
+    if (railStackRunning()) sequenceOver = false;
+    const uint8_t ended = carrierTakeStackEnd();
+    if (ended && isSequenceActive) { sequenceOver = true; sequenceWasRun = (ended == 1); }
+  }
 
-  if (isSequenceActive && ((unsigned long)(millis() - lastPulseTime) >= SILENCE_DURATION)) {
+  if (sequenceOver) {
     mjkzzStackActive = false;   // V12.3: pulses stopped → stack ended; sync web buttons
     unsigned long totalActiveTime = (unsigned long)(lastPulseTime - firstPulseTime);
-    if (totalActiveTime >= MIN_ACTIVE_DURATION && !sequenceIsVibTest) {
+    if (sequenceWasRun && !sequenceIsVibTest) {
       wifiNotifyStackComplete();
       // TFT: banner (MAIN) + 3 backlight blinks (any screen). The pulses only
       // UNDIM (registerActivity); if the panel went to sleep during a long

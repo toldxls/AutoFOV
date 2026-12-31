@@ -32,6 +32,30 @@ static void units() {
   CHECK(!sanitise(ok), "defaults are already in range");
 }
 
+// The Wait a stack uses, and the motor current a weak charger is held to.
+static void waitAndSupply() {
+  Settings s = defaults();
+  CHECK(waitInUse(s, 800) == s.waitMs, "auto wait off: the Wait setting, whatever was measured");
+  s.autoWait = 1;
+  CHECK(waitInUse(s, 0) == s.waitMs, "auto wait on but nothing measured yet: the Wait setting");
+  CHECK(waitInUse(s, 800) == 800, "auto wait on: the measured settle time, got %u", waitInUse(s, 800));
+  CHECK(waitInUse(s, 30) == AUTO_WAIT_MIN_MS && waitInUse(s, 90000) == AUTO_WAIT_MAX_MS, "a measured time is held between sensible limits");
+  Settings odd = defaults(); odd.autoWait = 7;
+  CHECK(sanitise(odd) && odd.autoWait == 1, "auto wait is 0 or 1");
+
+  CHECK(runMaOnSupply(1350, 0) == 1350, "supply not measured yet: no cap");
+  CHECK(runMaOnSupply(1350, 15000) == 1350 && runMaOnSupply(1350, 12000) == 1350, "12 V and up: all of it");
+  CHECK(runMaOnSupply(1350, 9000) == 600 && runMaOnSupply(1350, 8200) == 600, "9 V and under: 600 mA");
+  CHECK(runMaOnSupply(500, 9000) == 500, "a setting under the cap is left alone");
+  CHECK(runMaOnSupply(1350, 10500) == 950, "half way between: %u mA", runMaOnSupply(1350, 10500));
+  uint16_t prev = 0;
+  for (uint32_t mv = 8000; mv <= 16000; mv += 10) {
+    const uint16_t ma = runMaOnSupply(1350, mv);
+    CHECK(ma >= prev && ma % MA_NOTCH == 0 && ma >= 600 && ma <= 1350, "at %u mV the cap is %u mA", mv, ma);
+    prev = ma;
+  }
+}
+
 static void sqrtCheck() {
   for (uint32_t v : {0u, 1u, 2u, 3u, 4u, 15u, 16u, 17u, 99u, 100u, 65535u * 65535u, 4294967295u, 1600000000u}) {
     uint32_t r = isqrt32(v);
@@ -214,7 +238,7 @@ static void names() {
 }
 
 int main() {
-  units(); sqrtCheck(); ramps(); jobs(); sequence(); names();
+  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); names();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

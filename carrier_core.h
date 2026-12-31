@@ -78,6 +78,7 @@ struct Settings {
   uint16_t speedUmS;       // top speed of a long move
   uint8_t  reverse;        // 1 turns the motor the other way (so that "forward" runs toward limit switch A)
   uint8_t  returnToStart;  // 1 = go back to Start when a stack ends
+  uint8_t  autoWait;       // 1 = Wait follows the settle time the vibration monitor measured, when it has one
 };
 
 inline Settings defaults() {
@@ -85,7 +86,7 @@ inline Settings defaults() {
   s.microsteps = 16;   s.runMa = 880;     s.idleMa = 300;
   s.pitchUm = 1000;    s.stepsPerRev = 400; s.backlash128 = 0;
   s.waitMs = 1500;     s.snapMs = 300;    s.holdMs = 500;  s.timeoutMs = 5000;
-  s.speedUmS = 2000;   s.reverse = 0;     s.returnToStart = 1;
+  s.speedUmS = 2000;   s.reverse = 0;     s.returnToStart = 1;  s.autoWait = 0;
   return s;
 }
 
@@ -94,6 +95,13 @@ constexpr uint16_t RUN_MA_MIN = 125, RUN_MA_MAX = 1350, MA_NOTCH = 50;   // 1.35
 constexpr uint16_t TIMEOUT_MS_MAX = 5500;                                // the driver's own stand-still timer stops there
 constexpr uint32_t STEP_RATE_MAX = 40000;                                // step pulses a second the interrupt is allowed
 constexpr uint16_t SHOTS_MAX = 9999;
+constexpr uint16_t AUTO_WAIT_MIN_MS = 200, AUTO_WAIT_MAX_MS = 10000;     // what a measured settle time is held between
+// The motor current a weak supply is held to. A 9 V charger has to give more
+// current for the same motor power than the board's input fuse carries for
+// long, so the run current comes down with the voltage: all of it from 12 V
+// up, no more than 600 mA at 9 V, and evenly between.
+constexpr uint32_t SUPPLY_FULL_MV = 12000, SUPPLY_WEAK_MV = 9000;
+constexpr uint16_t SUPPLY_WEAK_RUN_MA = 600;
 
 inline bool validMicrosteps(uint16_t m) { return m >= 1 && m <= 256 && (m & (m - 1)) == 0; }
 
@@ -113,11 +121,28 @@ inline bool sanitise(Settings& s) {
   s.holdMs      = clampTo<uint16_t>(s.holdMs, 0, 60000);
   s.timeoutMs   = clampTo<uint16_t>(s.timeoutMs, 100, TIMEOUT_MS_MAX);
   s.speedUmS    = clampTo<uint16_t>(s.speedUmS, 50, 10000);
-  s.reverse = s.reverse ? 1 : 0;  s.returnToStart = s.returnToStart ? 1 : 0;
+  s.reverse = s.reverse ? 1 : 0;  s.returnToStart = s.returnToStart ? 1 : 0;  s.autoWait = s.autoWait ? 1 : 0;
   return o.microsteps != s.microsteps || o.runMa != s.runMa || o.idleMa != s.idleMa || o.pitchUm != s.pitchUm ||
          o.stepsPerRev != s.stepsPerRev || o.backlash128 != s.backlash128 || o.waitMs != s.waitMs ||
          o.snapMs != s.snapMs || o.holdMs != s.holdMs || o.timeoutMs != s.timeoutMs || o.speedUmS != s.speedUmS ||
-         o.reverse != s.reverse || o.returnToStart != s.returnToStart;
+         o.reverse != s.reverse || o.returnToStart != s.returnToStart || o.autoWait != s.autoWait;
+}
+
+// The Wait a stack really uses. measuredMs is the settle time the vibration
+// monitor worked out from earlier stacks (0 = it has none yet).
+inline uint16_t waitInUse(const Settings& s, uint32_t measuredMs) {
+  if (!s.autoWait || measuredMs == 0) return s.waitMs;
+  return (uint16_t)clampTo<uint32_t>(measuredMs, AUTO_WAIT_MIN_MS, AUTO_WAIT_MAX_MS);
+}
+
+// The run current allowed on this supply, in whole 50 mA notches. supplyMv 0 = not measured yet.
+inline uint16_t runMaOnSupply(uint16_t askedMa, uint32_t supplyMv) {
+  if (supplyMv == 0 || supplyMv >= SUPPLY_FULL_MV) return askedMa;
+  uint32_t cap = SUPPLY_WEAK_RUN_MA;
+  if (supplyMv > SUPPLY_WEAK_MV)
+    cap += (supplyMv - SUPPLY_WEAK_MV) * (uint32_t)(RUN_MA_MAX - SUPPLY_WEAK_RUN_MA) / (SUPPLY_FULL_MV - SUPPLY_WEAK_MV);
+  cap -= cap % MA_NOTCH;
+  return askedMa < cap ? askedMa : (uint16_t)cap;
 }
 
 // Ticks moved by one step pulse: the grid every position sits on.

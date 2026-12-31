@@ -2706,12 +2706,16 @@
         <div class="rl-card">
           <div class="rl-k">Timing, for each picture</div>
           <div class="rl-row"><label>Wait</label><input id="rl-in-wait" type="number" step="50" data-set="wait"><span class="rl-u">ms</span></div>
+          <div class="rl-row"><label>Wait comes from</label><select id="rl-in-autowait" data-set="autowait">
+            <option value="0">the number above</option><option value="1">vibration monitor</option></select><span class="rl-u"></span></div>
+          <div class="rl-row"><span class="rl-l">Wait in use</span><span id="rl-waituse" class="rl-v">&mdash;</span></div>
           <div class="rl-row"><label>Snap</label><input id="rl-in-snap" type="number" step="10" data-set="snap"><span class="rl-u">ms</span></div>
           <div class="rl-row"><label>Hold</label><input id="rl-in-hold" type="number" step="50" data-set="hold"><span class="rl-u">ms</span></div>
           <div class="rl-row"><label>Idle after</label><input id="rl-in-tout" type="number" step="100" data-set="tout"><span class="rl-u">ms</span></div>
           <div class="rl-hint">After each move the rail waits (Wait) for things to settle, holds the shutter contact closed (Snap),
             then stays still for the exposure (Hold) before moving on. Standing still for longer than "Idle after", the motor
-            drops to its idle current.</div>
+            drops to its idle current. With Wait coming from the vibration monitor, it is the settle time measured over your
+            earlier stacks (kept between 0.2 and 10 s), fixed at the moment a stack starts.</div>
           <div class="rl-two" style="margin-top:10px;">
             <div class="rl-btn rl-quiet" onclick="railCmd('save')" title="Settings are saved by themselves a moment after a change; this does it now">Save now</div>
             <div class="rl-btn rl-quiet" onclick="railCmd('recall')" title="Put back the settings last saved">Recall saved</div>
@@ -2726,7 +2730,13 @@
           <div id="rl-checks" style="margin-top:8px;"></div>
           <div class="rl-two" style="margin-top:10px;">
             <div class="rl-btn rl-quiet" onclick="railCmd('check')">Run the checks again</div>
+            <div class="rl-btn rl-quiet" onclick="railCmd('sensors')" title="Cuts the power to the distance sensor and the accelerometer for a moment and starts both again">Restart the sensors</div>
+            <div class="rl-btn rl-quiet" onclick="railSure(this, 'powercycle')" title="Switches the Feather, the screen, the sensors and the motor driver's logic off and on again">Power-cycle the board</div>
+            <div class="rl-btn rl-quiet" onclick="railSure(this, 'sleep')" title="Screen, WiFi and motor off until the screen is touched or a remote button is pressed twice">Sleep</div>
           </div>
+          <div class="rl-hint">Restart the sensors happens by itself when the distance sensor stays silent. Power-cycle is the
+            power button without the charger side: it comes back in about five seconds. Asleep, this page can't reach the
+            board; touch its screen, or press a button on the remote twice, to wake it.</div>
           <div class="rl-hint">Red LED: on steadily after a move was stopped by a limit switch or a driver fault (STOP clears it).
             Blinking, count the blinks: 1 motor supply, 2 motor driver, 3 limit switches, 4 a sensor or the touch panel,
             5 the remote receiver, 6 the Feather was not recognised. Blue: the motor is turning; it winks once for a remote
@@ -17145,9 +17155,24 @@
         if (b) b.style.display = on ? '' : 'none';
         if (lab) lab.innerText = on ? 'Rail controls' : 'MJKZZ controls';
     }
+    let railAsleepMs = 0;                   // when Sleep was sent, so that silence afterwards is explained
     function railCmd(v) {
+        if (v === 'sleep' || v === 'powercycle') wsExpectRebootMs = Date.now();   // the link going is expected
+        railAsleepMs = v === 'sleep' ? Date.now() : 0;
         sendCommand('rail', v);
         setTimeout(railPoll, 150);          // show the result without waiting for the next tick
+    }
+    // The two buttons that take the board away ask first: click, then click again within three seconds.
+    function railSure(el, cmd) {
+        if (el.dataset.armed) {
+            clearTimeout(+el.dataset.armed); delete el.dataset.armed;
+            el.innerText = el.dataset.label;
+            railCmd(cmd);
+            return;
+        }
+        el.dataset.label = el.innerText;
+        el.innerText = 'Sure? Click again';
+        el.dataset.armed = setTimeout(() => { delete el.dataset.armed; el.innerText = el.dataset.label; }, 3000);
     }
     function railOpen() {
         document.getElementById('rail-panel').classList.add('open');
@@ -17165,9 +17190,13 @@
             const r = await calioAuthedFetch('/rail', { cache: 'no-store', timeoutMs: 3000, silent: true });
             if (!r.ok) throw new Error('HTTP ' + r.status);
             railMisses = 0;
+            if (railAsleepMs && Date.now() - railAsleepMs > 4000) railAsleepMs = 0;     // it answered: it is awake again
             railRender(await r.json());
         } catch (e) {
-            if (++railMisses >= 3) document.getElementById('rl-state').innerText = 'No answer from the device';
+            if (railAsleepMs && Date.now() - railAsleepMs > 1200) {
+                document.getElementById('rl-state').innerText = 'Asleep';
+                document.getElementById('rl-note').innerText = 'The board is asleep. Touch its screen, or press a button on the remote twice, to wake it.';
+            } else if (++railMisses >= 3) document.getElementById('rl-state').innerText = 'No answer from the device';
         } finally { railBusy = false; }
     }
     function railUm(v) {
@@ -17212,6 +17241,10 @@
         railPut('rl-in-trev', c.trev); railPut('rl-in-backlash', c.backlash); railPut('rl-in-speed', c.speed);
         railPut('rl-in-reverse', c.reverse); railPut('rl-in-return', c['return']);
         railPut('rl-in-wait', c.wait); railPut('rl-in-snap', c.snap); railPut('rl-in-hold', c.hold); railPut('rl-in-tout', c.tout);
+        railPut('rl-in-autowait', c.autowait || 0);
+        g('rl-waituse').innerText = s.waitInUse + ' ms' + (
+            c.autowait ? (s.waitMeasured ? ', as measured' : ': nothing measured yet, so the number above')
+                       : (s.waitMeasured ? ' · the vibration monitor suggests ' + s.waitMeasured + ' ms' : ''));
         g('rl-pulse').innerText = (s.pulse * 1000).toFixed(0) + ' nm a pulse';
         g('rl-runnote').innerText = (s.drv.runMa && s.drv.runMa < c.run)
             ? 'On this charger the motor is being held to ' + s.drv.runMa + ' mA.' : '';

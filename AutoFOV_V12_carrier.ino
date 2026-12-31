@@ -75,9 +75,17 @@ static const uint32_t TMC_REG_GCONF = 0x00, TMC_REG_GSTAT = 0x01, TMC_REG_IFCNT 
                       TMC_REG_DRV_STATUS = 0x6F, TMC_REG_PWMCONF = 0x70;
 
 static const uint32_t VM_MIN_MV         = 8000;   // below this the motor is refused
-static const uint32_t VM_WEAK_MV        = 11000;  // below this (a 9 V charger) the motor current is held down
-static const uint16_t VM_WEAK_RUN_MA    = 600;    //   to this, so the input fuse is not asked for more than it carries
 static const uint32_t VM_DIVIDER        = 11;     // the 100k / 10k divider on VM_SENSE
+
+// The QT_OFF line. High cuts the power to the distance sensor and the
+// accelerometer. Held high for three seconds and then let go, it switches the
+// board's whole 3.3 V off and on again, the Feather included.
+static const uint32_t QT_PULSE_MS       = 85;     // a sensor reset: 80 to 100 ms, never longer (85 leaves room for a timer that fires late)
+static const uint32_t QT_MIN_GAP_MS     = 1000;   // and not more often than this
+static const uint32_t QT_QUIET_START_MS = 2000;   // nor this soon after starting up (the board's timing capacitor is still part-charged)
+static const uint32_t QT_BACK_MS        = 50;     // the sensors' power coming back, and both of them starting
+static const uint32_t QT_ARM_MS         = 3200;   // held this long, letting go power-cycles the board
+static const uint32_t WAKE_LISTEN_MS    = 3000;   // woken from sleep by infrared: how long to wait for it to be the remote
 
 static const uint32_t RAIL_START_UM_S   = 100;    // the speed a move starts and ends at
 static const uint32_t RAIL_ACCEL_UM_S2  = 5000;   // and how fast it gathers speed
@@ -116,6 +124,15 @@ static bool     g_prefsDirty = false;
 static uint32_t g_prefsEditMs = 0;
 static bool     g_posLost = false;                // a limit switch tripped: the motor let go, so Start and End no longer mean anything
 static bool     g_faultLatched = false;           // a move was stopped by a limit or a driver fault; STOP clears it
+static uint8_t  g_stackEnd = 0;                   // how the last stack ended, until the shutter watcher takes it: 1 finished, 2 stopped
+static uint16_t g_waitInUse = 0;                  // the Wait the running stack was started with
+enum : uint8_t { END_RESTART = 0, END_POWER_CYCLE = 1, END_SLEEP = 2 };
+static uint8_t  g_endHow = END_RESTART;           // what the next deliberate restart is to be instead
+static esp_timer_handle_t g_qtTimer = nullptr;
+static volatile bool      g_qtHigh = false;
+static uint32_t g_qtLastMs = 0;
+static uint32_t g_irQuietUntilMs = 0;             // after waking from sleep: remote buttons are not acted on until then
+static uint32_t g_sleepArmedMs = 0;               // the screen's SLEEP button has been tapped once
 static char     g_note[72] = "";                  // the last thing worth telling the user, in plain words
 
 // The motor driver as last heard from.
@@ -147,6 +164,7 @@ static volatile uint8_t  irBitCount = 0, irCommand = 0;
 static volatile bool     irInFrame = false;
 static volatile uint16_t irAddress = 0;
 static volatile uint32_t irSeq = 0;               // goes up by one for every whole frame received
+static volatile uint32_t irRepeats = 0;           // and this for every "button still held" mark
 static uint32_t irSeqSeen = 0, irLastMs = 0;
 static uint8_t  irLearn = 0;                      // the button being taught, or 0
 
@@ -173,6 +191,7 @@ struct RailSnap {
   uint8_t  pdAddr, pdProtocol, pdAsked;
   uint16_t pdMaxMa, irAddr, runMaInUse;
   uint8_t  irLast;
+  uint16_t waitInUse, waitMeasured;
   bool     drvAnswering, drvOutputsOn, drvEnableAsked;
   rail::Settings set;
   uint16_t ir[rail::ACT_COUNT];
@@ -249,6 +268,15 @@ void boardDetect() {
   if (g_board.wiringSetting == 1) carrier = false;
   if (g_board.wiringSetting == 2) carrier = true;
   g_board.wiring = carrier ? WIRING_CARRIER : WIRING_HAND;
+  // Only the all-in-one board sleeps. If this start is a wake from sleep and
+  // the board was told apart differently this time (an Adafruit Feather woken
+  // with the charger unplugged), the pins held through the sleep still have to
+  // be let go, or the backlight and the screen's select line stay stuck.
+  if (!carrier && esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+    const int8_t held[] = { m.d13, m.a0, m.a1, m.a3, m.d12, m.d6, m.mi, m.a2, m.third };
+    for (int8_t p : held) if (p >= 0) gpio_hold_dis((gpio_num_t)p);
+    gpio_deep_sleep_hold_dis();
+  }
 
   g_pins.lite = m.a2;  g_pins.touchInt = m.d11;  g_pins.tftDc = m.d10;
   if (carrier) {
@@ -272,6 +300,12 @@ void boardDetect() {
     const int8_t lows[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledBlue, g_pins.ledRed };
     for (int8_t p : lows) if (p >= 0) { digitalWrite(p, LOW); pinMode(p, OUTPUT); digitalWrite(p, LOW); }
     if (g_pins.tftCs >= 0) { digitalWrite(g_pins.tftCs, HIGH); pinMode(g_pins.tftCs, OUTPUT); digitalWrite(g_pins.tftCs, HIGH); }
+    // Coming out of sleep, these pins are still held at the levels they slept
+    // at. They are let go only now that each has been set to the same level,
+    // so none of them moves. The backlight stays off until the screen is
+    // drawn (left alone, its pin would drift up and light a blank screen).
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) { digitalWrite(g_pins.lite, LOW); pinMode(g_pins.lite, OUTPUT); digitalWrite(g_pins.lite, LOW); }
+    sleepPinsRelease();
     pinMode(g_pins.limitA, INPUT_PULLUP);
     pinMode(g_pins.limitB, INPUT_PULLUP);
     pinMode(g_pins.irRx, INPUT_PULLUP);
@@ -281,6 +315,17 @@ void boardDetect() {
                 (unsigned)(g_board.flashBytes / MB), (unsigned)(g_board.psramBytes / MB),
                 carrier ? "on the all-in-one board" : "hand-wired",
                 g_board.wiringSetting ? " (set by hand)" : "");
+
+  // Woken from sleep by something infrared, and not by a touch? Sunlight and
+  // other people's remotes do that too. Stay dark and listen for a moment; if
+  // it isn't the rail's remote, go back to sleep without starting anything up.
+  if (carrier && esp_reset_reason() == ESP_RST_DEEPSLEEP && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1) {
+    const uint64_t who = esp_sleep_get_ext1_wakeup_status();
+    if ((who & (1ULL << g_pins.irRx)) && !(who & (1ULL << g_pins.touchInt))) {
+      if (wakeHeardRemote(WAKE_LISTEN_MS)) Serial.println("[BOARD] woken by the remote");
+      else { Serial.println("[BOARD] woken by infrared that wasn't the remote: back to sleep"); sleepPinsAndGo(); }
+    }
+  }
 }
 
 bool boardIsCarrier() { return g_board.wiring == WIRING_CARRIER; }
@@ -334,9 +379,17 @@ static bool tmcRead(uint8_t reg, uint32_t& out) {
   return false;
 }
 
-// The run current allowed on the present supply.
-static uint16_t runMaAllowed() {
-  return (g_vmMv && g_vmMv < VM_WEAK_MV && g_set.runMa > VM_WEAK_RUN_MA) ? VM_WEAK_RUN_MA : g_set.runMa;
+// The run current allowed on the present supply (a weak charger is held down: see carrier_core.h).
+static uint16_t runMaAllowed() { return rail::runMaOnSupply(g_set.runMa, g_vmMv); }
+// Is the driver's current far enough from that to be worth setting again? It
+// must always come down, and always go back up to the setting itself once the
+// supply allows it. In between it only goes up for two notches or more, so
+// that a supply sitting on the edge of a notch doesn't mean a new setting
+// every move.
+static bool runMaStale() {
+  const uint16_t want = runMaAllowed();
+  if (want < drv.runMaInUse) return true;
+  return want > drv.runMaInUse && (want == g_set.runMa || want >= drv.runMaInUse + 2 * rail::MA_NOTCH);
 }
 
 // Sets the driver up from g_set. Needed at start-up and again whenever the
@@ -462,7 +515,7 @@ static bool railMoveBy(int32_t ticks) {
   const int dir = ticks > 0 ? 1 : -1;
   const char* why = railRefusal(dir);
   if (why) { railNote("%s", why); return false; }
-  if (drv.runMaInUse != runMaAllowed()) tmcConfigure();  // the supply changed since the current was set
+  if (runMaStale()) tmcConfigure();                      // the supply changed since the current was set
   if (!drv.enableAsked) { drvEnable(true); delay(2); }
   digitalWrite(g_pins.dir, dir > 0 ? HIGH : LOW);
   uint32_t slack = 0;
@@ -522,6 +575,7 @@ static void ARDUINO_ISR_ATTR irIsr() {
   const uint32_t dt = now - irLastEdgeUs;
   irLastEdgeUs = now;
   if (dt > 12500 && dt < 14500) { irInFrame = true; irBits = 0; irBitCount = 0; return; }   // 9 ms on + 4.5 ms off
+  if (dt > 10500 && dt < 12000) { irInFrame = false; irRepeats = irRepeats + 1; return; }   // 9 ms on + 2.25 ms off: the button is still held
   if (!irInFrame) return;
   uint32_t bit;
   if (dt > 900 && dt < 1400) bit = 0; else if (dt > 1900 && dt < 2600) bit = 1; else { irInFrame = false; return; }
@@ -542,7 +596,7 @@ static uint8_t irActionFor(uint8_t cmd) {
 }
 
 // ───────────────────────────────────────────── settings kept on the device ──
-static const uint32_t RAIL_PREFS_MAGIC = 0x5241494Cu + 1;   // "RAIL", then a count that goes up when the layout changes
+static const uint32_t RAIL_PREFS_MAGIC = 0x5241494Cu + 2;   // "RAIL", then a count that goes up when the layout changes
 struct RailPrefs { uint32_t magic; rail::Settings set; int32_t stepTicks; uint16_t ir[rail::ACT_COUNT]; };
 
 static void railLoadPrefs() {
@@ -680,7 +734,7 @@ static void runChecks(bool full) {
 
   const unsigned v10 = (unsigned)((g_vmMv + 50) / 100);
   if (g_vmMv < VM_MIN_MV)       ckSet(CK_SUPPLY, CK_FAIL, "%u.%u V: too low for the motor (needs 9 V or more)", v10 / 10, v10 % 10);
-  else if (g_vmMv < VM_WEAK_MV) ckSet(CK_SUPPLY, CK_WARN, "%u.%u V: motor current held to %u mA", v10 / 10, v10 % 10, (unsigned)VM_WEAK_RUN_MA);
+  else if (runMaAllowed() < g_set.runMa) ckSet(CK_SUPPLY, CK_WARN, "%u.%u V: motor current held to %u mA", v10 / 10, v10 % 10, (unsigned)runMaAllowed());
   else                          ckSet(CK_SUPPLY, CK_PASS, "%u.%u V", v10 / 10, v10 % 10);
 
   if (!drv.answering)        ckSet(CK_DRIVER, CK_FAIL, "not answering%s", g_vmMv < VM_MIN_MV ? " (it has no supply)" : "");
@@ -776,13 +830,221 @@ static void ledService(uint32_t now) {
   }
 }
 
+// ───────────────────────── the sensors' power, the board's power, and sleep ──
+// All three use the QT_OFF line or deep sleep, and all three leave the I2C bus
+// alone while they work, so each takes the bus's lock first.
+static void qtLowCb(void*) {
+  if (g_pins.qtOff >= 0) gpio_set_level((gpio_num_t)g_pins.qtOff, 0);
+  g_qtHigh = false;
+}
+
+// Takes the I2C bus down and holds both lines low, so that nothing feeds the
+// sensors through their data pins while their power is off. Returns holding
+// the bus's lock, or false if the lock could not be had.
+static bool busDown() {
+  if (i2cMutex == nullptr || xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(600)) != pdTRUE) return false;
+  Wire.end();
+  // Clock first: with the clock low, moving data means nothing. The level is
+  // set before the pin is made an output and again after: digitalWrite does
+  // nothing to a pin the I2C driver has only just let go of, and the pin would
+  // otherwise come up driving high.
+  const int8_t lines[] = { g_pins.scl, g_pins.sda };
+  for (int8_t p : lines) { gpio_set_level((gpio_num_t)p, 0); pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+  return true;
+}
+// And brings it back: clock released first, then data, which reads as "stop".
+static void busUp() {
+  pinMode(g_pins.scl, INPUT); delayMicroseconds(100);
+  pinMode(g_pins.sda, INPUT); delay(2);
+  recoverI2CBus();
+  Wire.begin(g_pins.sda, g_pins.scl);
+  Wire.setClock(400000);
+}
+
+// May the QT_OFF line be used just now? Says why not in g_note.
+static bool qtAllowed() {
+  const uint32_t now = millis();
+  if (g_pins.qtOff < 0 || !g_qtTimer) return false;
+  if (now < QT_QUIET_START_MS) { railNote("Too soon after starting up. Try again in a moment."); return false; }
+  if (g_qtLastMs && (uint32_t)(now - g_qtLastMs) < QT_MIN_GAP_MS) { railNote("The sensors were reset a moment ago. Try again in a second."); return false; }
+  return true;
+}
+
+// Switches the distance sensor and the accelerometer off for a moment and
+// starts both again from cold: the heavy cure for a sensor that has stopped
+// answering. About three quarters of a second, during which the screen does
+// not answer touches (the touch panel shares the bus). Returns true if the
+// power was cycled, whether or not the sensors then started.
+bool sensorsPowerCycle() {
+  if (mot.moving || g_seq.running()) { railNote("Not while the rail is moving or a stack is running."); return false; }
+  // A firmware update is writing the flash, which holds up the timer that ends the pulse.
+  if (wifiOtaBusy()) { railNote("Not during a firmware update."); return false; }
+  // A power cycle or sleep is on its way: QT_OFF is spoken for.
+  if (g_endHow != END_RESTART) return false;
+  if (!qtAllowed()) return false;
+  if (!busDown()) { railNote("The sensors are busy. Try again."); return false; }
+  // The line is dropped by a timer of its own, so that nothing loop() is held
+  // up by can stretch the pulse: held much longer it would arm the reset of
+  // the whole board.
+  g_qtHigh = true;
+  digitalWrite(g_pins.qtOff, HIGH);
+  if (esp_timer_start_once(g_qtTimer, (uint64_t)QT_PULSE_MS * 1000u) != ESP_OK) { delay(QT_PULSE_MS); qtLowCb(nullptr); }
+  for (const uint32_t t0 = millis(); g_qtHigh && (uint32_t)(millis() - t0) < QT_PULSE_MS + 8;) delay(1);
+  if (g_qtHigh) { esp_timer_stop(g_qtTimer); qtLowCb(nullptr); }
+  g_qtLastMs = millis();
+  delay(QT_BACK_MS);
+  busUp();
+  const bool tofOk = tofFullReinit();
+  if (sensorSleeping.load(std::memory_order_acquire)) sensor.VL53L4CX_StopMeasurement();   // it was asleep by choice: leave it so
+  imuSetup();
+  if (imuPresent && sensorsAutoOff) { imuWriteReg(LSM6DS_REG_FIFO_CTRL4, 0x00); lsm.setAccelDataRate(LSM6DS_RATE_12_5_HZ); }   // idle, as the vibration task left it
+  xSemaphoreGive(i2cMutex);
+  // The distance sensor has had a real cold start: everything that treats one specially must know.
+  tofReinitReq.store(false, std::memory_order_release);
+  tofHealRelockReq.store(false, std::memory_order_release);
+  sensorEmaReset.store(true, std::memory_order_release);
+  armTofRelock();
+  runChecks(true);
+  railNote("Sensors switched off and on again: the distance sensor %s, the accelerometer %s.",
+           tofOk ? "started" : "did NOT start", imuPresent ? "started" : "was not found");
+  return true;
+}
+
+// The pins that must keep their level while the chip sleeps. Asleep, a pin
+// that is not held floats: the motor's enable line, the shutter and QT_OFF
+// must not.
+static void sleepPinsHold(bool hold) {
+  const int8_t pins[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledBlue, g_pins.ledRed,
+                          g_pins.lite, g_pins.tftCs };
+  for (int8_t p : pins) if (p >= 0) { if (hold) gpio_hold_en((gpio_num_t)p); else gpio_hold_dis((gpio_num_t)p); }
+  if (hold) gpio_deep_sleep_hold_en(); else gpio_deep_sleep_hold_dis();
+}
+static void sleepPinsRelease() { sleepPinsHold(false); }
+
+// The last step into sleep: every output at its safe level and held there,
+// then sleep until the screen is touched or the remote receiver sees anything.
+// Does not come back; waking is a start from the beginning.
+static void sleepPinsAndGo() {
+  const int8_t lows[] = { g_pins.drvEn, g_pins.step, g_pins.dir, g_pins.shutter, g_pins.qtOff, g_pins.ledBlue, g_pins.ledRed, g_pins.lite };
+  for (int8_t p : lows) if (p >= 0) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+  if (g_pins.tftCs >= 0) { pinMode(g_pins.tftCs, OUTPUT); digitalWrite(g_pins.tftCs, HIGH); }
+  sleepPinsHold(true);
+  // Both wake lines rest high and go low to wake. Give a finger still on the
+  // screen two seconds to lift, or it would wake at once.
+  pinMode(g_pins.touchInt, INPUT_PULLUP);
+  pinMode(g_pins.irRx, INPUT_PULLUP);
+  for (const uint32_t t0 = millis(); digitalRead(g_pins.touchInt) == LOW && (uint32_t)(millis() - t0) < 2000;) delay(10);
+  uint64_t wake = 1ULL << g_pins.touchInt;
+  // A receiver line stuck low would wake it straight away, so it is left out.
+  // Stuck means low for a fifth of a second without a break: a remote that is
+  // sending holds it low only a millisecond or so at a time.
+  bool irAtRest = false;
+  for (const uint32_t t0 = millis(); !irAtRest && (uint32_t)(millis() - t0) < 200;) { irAtRest = digitalRead(g_pins.irRx) == HIGH; if (!irAtRest) delayMicroseconds(300); }
+  if (irAtRest) wake |= 1ULL << g_pins.irRx;
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);        // keeps the wake lines' pull-ups working
+  rtc_gpio_pullup_en((gpio_num_t)g_pins.touchInt); rtc_gpio_pulldown_dis((gpio_num_t)g_pins.touchInt);
+  rtc_gpio_pullup_en((gpio_num_t)g_pins.irRx);     rtc_gpio_pulldown_dis((gpio_num_t)g_pins.irRx);
+  esp_sleep_enable_ext1_wakeup_io(wake, ESP_EXT1_WAKEUP_ANY_LOW);
+  Serial.println("[BOARD] asleep. Touch the screen, or press a remote button twice, to wake it.");
+  delay(30);
+  esp_deep_sleep_start();
+}
+
+// Just woken by infrared, with nothing started yet: is it the rail's remote?
+// The frame that did the waking is gone by now, so this waits for the next
+// one: a second press, or the "still held" marks of a button kept down.
+static bool wakeHeardRemote(uint32_t ms) {
+  irSeq = 0; irRepeats = 0; irLastEdgeUs = 0; irInFrame = false;
+  attachInterrupt(digitalPinToInterrupt(g_pins.irRx), irIsr, FALLING);
+  bool heard = false;
+  for (const uint32_t t0 = millis(); !heard && (uint32_t)(millis() - t0) < ms;) {
+    delay(5);
+    heard = (irSeq != 0 && (irAddress & 0xFF) == 0x00) || irRepeats >= 2;
+  }
+  detachInterrupt(digitalPinToInterrupt(g_pins.irRx));
+  irSeq = 0; irRepeats = 0;
+  return heard;
+}
+
+// Asks for a power cycle of the whole board, or for sleep. Both go the way a
+// restart does (the dashboard is told, the trend is saved), and the restart
+// itself is swapped for them at the last moment: carrierBeforeRestart().
+static void carrierEndWith(uint8_t how) {
+  if (how == END_POWER_CYCLE && !qtAllowed()) return;
+  railStop();
+  if (!wifiRequestRestart()) { railNote("Not during a firmware update."); return; }
+  g_endHow = how;
+  railNote(how == END_SLEEP ? "Going to sleep. Touch the screen, or press a remote button twice, to wake it."
+                            : "Switching everything off and on again. Back in about five seconds.");
+  snapPublish();
+}
+
+// Called by the wifi tab in place of the last step of a deliberate restart.
+// Returns only if there is nothing to do, or the power cycle did not happen
+// (then the ordinary restart that follows is the fallback).
+void carrierBeforeRestart() {
+  if (!boardIsCarrier() || g_endHow == END_RESTART) return;
+  // Whatever happens next, the motor is off and the settings are kept.
+  for (const uint32_t t0 = millis(); mot.moving && (uint32_t)(millis() - t0) < 1500;) delay(5);
+  railHalt(false);
+  drvEnable(false);
+  if (g_shutterTimer) { esp_timer_stop(g_shutterTimer); shutterOffCb(nullptr); }
+  if (g_prefsDirty) railSavePrefs();
+
+  if (g_endHow == END_SLEEP) {
+    if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(600)) == pdTRUE) {
+      // The sensors keep their power through the sleep (QT_OFF cannot be held
+      // high: that arms the board's reset), so they are put to rest instead:
+      // the laser off, the accelerometer down. The lock is kept: nothing else
+      // may use the bus from here on.
+      sensor.VL53L4CX_StopMeasurement();
+      if (imuPresent) { imuWriteReg(LSM6DS_REG_FIFO_CTRL4, 0x00); lsm.setAccelDataRate(LSM6DS_RATE_SHUTDOWN); }
+    }
+    ledcDetach(g_pins.lite);                               // the backlight is dimmed by PWM: back to a plain pin, off
+    pinMode(g_pins.lite, OUTPUT); digitalWrite(g_pins.lite, LOW);
+    tft.sendCommand(0x28);                                 // picture off
+    tft.sendCommand(0x10);                                 // the screen's controller to sleep
+    delay(10);
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    sleepPinsAndGo();
+  }
+
+  // The whole board's 3.3 V off and on. Holding QT_OFF high only arms it; the
+  // power goes when the line is let go, and comes back by itself within about
+  // a second. If this code is still running two seconds later, the board did
+  // not do it, and the caller restarts the ordinary way.
+  while (g_qtLastMs && (uint32_t)(millis() - g_qtLastMs) < QT_MIN_GAP_MS) delay(10);   // not within a second of a sensor restart
+  if (!busDown()) return;
+  g_rtc.pendingReasonCode = DIAG_REASON_PWRCYCLE_FAIL;     // only read back if the power never went (a real power cycle wipes it)
+  digitalWrite(g_pins.qtOff, HIGH);
+  for (const uint32_t t0 = millis(); (uint32_t)(millis() - t0) < QT_ARM_MS;) delay(20);
+  digitalWrite(g_pins.qtOff, LOW);
+  delay(2000);
+  Serial.println("[BOARD] the power cycle did not happen: restarting the ordinary way");
+  busUp();
+  xSemaphoreGive(i2cMutex);
+}
+
 // ───────────────────────────────────────── what the buttons and menus do ────
 static uint8_t menuItem() { return (uint8_t)(g_page * rail::ITEMS_PER_PAGE + g_sel); }
+
+// A stack that is running ends here and now, unfinished.
+static void stackAbort() {
+  // Stopped on the way back to Start, with every picture taken, it still counts as finished.
+  if (g_seq.running()) g_stackEnd = (g_seq.shot >= g_seq.job.shots) ? 1 : 2;
+  g_seq.abort();
+  mjkzzStackActive = false;
+}
+// How the last stack ended (1 finished, 2 stopped), once. The shutter watcher in
+// loop() asks, so that "stack done" comes from the stack itself and not from
+// working it out after five seconds of silence, as it has to with the MJKZZ.
+uint8_t carrierTakeStackEnd() { const uint8_t e = g_stackEnd; g_stackEnd = 0; return e; }
 
 // Everything stops: the stack, the motor (slowing down), the shutter contact.
 void railStop() {
   const bool was = g_seq.running() || mot.moving;
-  g_seq.abort();
+  stackAbort();
   railHalt(true);
   if (g_shutterTimer) { esp_timer_stop(g_shutterTimer); shutterOffCb(nullptr); }
   mjkzzStackActive = false;
@@ -801,9 +1063,16 @@ bool railStartStack() {
   if (!why && g_job.start != pos) why = railRefusal(g_job.start > pos ? 1 : -1);
   if (why) { railNote("%s", why); return false; }
   g_faultLatched = false;
-  g_seq.start(g_job, g_set);
+  // The Wait is fixed for the whole stack: the setting, or what the vibration monitor measured on earlier stacks.
+  rail::Settings use = g_set;
+  use.waitMs = g_waitInUse = rail::waitInUse(g_set, vibSuggestedWait.load());
+  g_stackEnd = 0;
+  g_seq.start(g_job, use);
   mjkzzStackActive = true;
-  railNote("Stack started: %u shots, about %lu s.", (unsigned)g_job.shots, (unsigned long)rail::stackSeconds(g_job, g_set));
+  if (g_set.autoWait && use.waitMs != g_set.waitMs)
+    railNote("Stack started: %u shots, about %lu s. Wait is %u ms, as measured.", (unsigned)g_job.shots, (unsigned long)rail::stackSeconds(g_job, use), (unsigned)use.waitMs);
+  else
+    railNote("Stack started: %u shots, about %lu s.", (unsigned)g_job.shots, (unsigned long)rail::stackSeconds(g_job, use));
   return true;
 }
 
@@ -896,6 +1165,9 @@ void carrierCommand(const char* val) {
   if (!boardIsCarrier()) return;
   if (!strcmp(buf, "stop"))  { railStop(); return; }
   if (!strcmp(buf, "check")) { tmcPoll(); runChecks(true); return; }
+  if (!strcmp(buf, "sensors"))    { sensorsPowerCycle(); return; }
+  if (!strcmp(buf, "powercycle")) { carrierEndWith(END_POWER_CYCLE); return; }
+  if (!strcmp(buf, "sleep"))      { carrierEndWith(END_SLEEP); return; }
   if (!strcmp(buf, "learn")) { const int n = atoi(a); irLearn = (n > 0 && n < rail::ACT_COUNT) ? (uint8_t)n : 0; return; }
   if (!strcmp(buf, "forget")) { const int n = atoi(a); if (n > 0 && n < rail::ACT_COUNT) { g_irCode[n] = rail::IR_NO_CODE; railTouched(); } return; }
   if (g_seq.running()) { railNote("A stack is running: press STOP first."); return; }
@@ -935,6 +1207,7 @@ void carrierCommand(const char* val) {
     if (!strcmp(arg, "end"))         { g_job.end = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); g_posLost = false; return; }
     if (!strcmp(arg, "step"))        { g_job.stepTicks = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); railTouched(); return; }
     if (!strcmp(arg, "shots"))       { rail::stepFromShots(g_job, g_set, (int32_t)v); railTouched(); return; }
+    if (!strcmp(arg, "autowait"))    { g_set.autoWait = v != 0; railTouched(); return; }
     if (mot.moving) { railNote("Still moving: press STOP first."); return; }
     if (!strcmp(arg, "mstep"))       { if (rail::validMicrosteps((uint16_t)v)) g_set.microsteps = (uint16_t)v; }
     else if (!strcmp(arg, "run"))    g_set.runMa = (uint16_t)v;
@@ -974,6 +1247,7 @@ static Button btnRailGoE  (121, 246, 55, 28, "GO E",  COLOR_TEAL,      TFT_WHITE
 static Button btnRailShoot(180, 246, 57, 28, "SHOOT", COLOR_PURPLE,    TFT_WHITE, 1, false);
 static Button btnRailStart(3,   280, 114, 36, "START", COLOR_DARKGREEN, TFT_WHITE, 1, true);
 static Button btnRailStop (123, 280, 114, 36, "STOP",  COLOR_MAROON,    TFT_WHITE, 1, true);
+static Button btnRailSleep(118, 2, 80, 33, "SLEEP", 0x4208, TFT_WHITE, 1, true);   // two taps: the second, on "SURE?", puts the board to sleep
 static char    railRowShown[rail::ITEMS_PER_PAGE][28];
 static char    railStatusShown[44];
 static uint8_t railPageShown = 0xFF, railSelShown = 0xFF;
@@ -1053,6 +1327,8 @@ void railDrawScreen() {
   tft.fillScreen(THEME_BG);
   drawLeftBoxedText("RAIL", 5, 5, COLOR_PURPLE);
   btnIrBack.draw(tft);
+  g_sleepArmedMs = 0;
+  btnRailSleep.draw(tft);
   for (auto& b : btnRailNudge) b.draw(tft);
   btnRailCopy.draw(tft); btnRailGoS.draw(tft); btnRailGoE.draw(tft); btnRailShoot.draw(tft);
   btnRailStart.draw(tft); btnRailStop.draw(tft);
@@ -1060,7 +1336,13 @@ void railDrawScreen() {
 }
 // Returns false if the touch was the close button (the caller leaves the screen).
 bool railHandleTouch(int x, int y) {
-  if (btnIrBack.contains(x, y)) return false;
+  if (btnIrBack.contains(x, y)) { g_sleepArmedMs = 0; return false; }
+  if (btnRailSleep.contains(x, y)) {
+    if (!g_sleepArmedMs) { g_sleepArmedMs = millis() | 1; btnRailSleep.draw(tft, "SURE?", COLOR_ORANGE, TFT_WHITE); }
+    else { g_sleepArmedMs = 0; btnRailSleep.draw(tft, "BYE...", COLOR_DARKGREY, TFT_WHITE); carrierEndWith(END_SLEEP); }
+    return true;
+  }
+  if (g_sleepArmedMs) { g_sleepArmedMs = 0; btnRailSleep.draw(tft); }
   if (btnRailStop.contains(x, y))  { railAction(rail::ACT_STOP); return true; }
   if (btnRailStart.contains(x, y)) { railAction(rail::ACT_START); return true; }
   for (uint8_t i = 0; i < 3; i++) if (btnRailTab[i].contains(x, y)) { g_page = i; g_sel = 0; return true; }
@@ -1090,7 +1372,12 @@ void carrierSetup() {
   }
   const esp_timer_create_args_t sh = { .callback = &shutterOffCb, .arg = nullptr, .dispatch_method = ESP_TIMER_TASK, .name = "shutter", .skip_unhandled_events = false };
   esp_timer_create(&sh, &g_shutterTimer);
+  const esp_timer_create_args_t qt = { .callback = &qtLowCb, .arg = nullptr, .dispatch_method = ESP_TIMER_TASK, .name = "qt", .skip_unhandled_events = false };
+  esp_timer_create(&qt, &g_qtTimer);
   attachInterrupt(digitalPinToInterrupt(g_pins.irRx), irIsr, FALLING);
+  // Woken from sleep: the press that did the waking (or one made while this was
+  // starting up) is not acted on. It was "wake up", not START.
+  if (esp_reset_reason() == ESP_RST_DEEPSLEEP) g_irQuietUntilMs = (millis() + 1500) | 1;
 
   Serial1.begin(TMC_BAUD, SERIAL_8N1, g_pins.drvRx, g_pins.drvTx);
   Serial1.setRxTimeout(1);
@@ -1118,6 +1405,8 @@ static void snapPublish() {
   s.vmMv = g_vmMv; s.drvStatus = drv.status; s.drvGstat = drv.gstat; s.irCount = irSeqSeen; s.heldUp = mot.heldUp;
   s.pdAddr = pd.addr; s.pdProtocol = pd.protocol; s.pdAsked = pd.askedVolts; s.pdMaxMa = pd.maxMa;
   s.irAddr = irAddress; s.irLast = irCommand; s.runMaInUse = drv.runMaInUse;
+  s.waitMeasured = (uint16_t)min<uint32_t>(65535, vibSuggestedWait.load());
+  s.waitInUse = g_seq.running() ? g_waitInUse : rail::waitInUse(g_set, s.waitMeasured);
   s.drvAnswering = drv.answering; s.drvOutputsOn = drv.outputsOn; s.drvEnableAsked = drv.enableAsked;
   s.set = g_set;
   memcpy(s.ir, g_irCode, sizeof s.ir);
@@ -1132,11 +1421,14 @@ void carrierLoop() {
   const uint32_t now = millis();
 
   // The remote.
+  if (g_irQuietUntilMs && (int32_t)(now - g_irQuietUntilMs) >= 0) g_irQuietUntilMs = 0;
   const uint32_t seq = irSeq;
   if (seq != irSeqSeen) {
     irSeqSeen = seq;
     const uint8_t cmd = irCommand;
-    if ((uint32_t)(now - irLastMs) > 150) {              // one press, however long the button is held
+    if (g_irQuietUntilMs) {
+      blueWink(1);                                       // seen, and deliberately not acted on
+    } else if ((uint32_t)(now - irLastMs) > 150) {       // one press, however long the button is held
       if (irLearn) {
         for (uint8_t a = 1; a < rail::ACT_COUNT; a++) if (g_irCode[a] == cmd) g_irCode[a] = rail::IR_NO_CODE;   // a code means one thing
         g_irCode[irLearn] = cmd;
@@ -1158,8 +1450,7 @@ void carrierLoop() {
     const uint8_t c = mot.stopCause;
     mot.stopCause = STOP_NONE;
     const bool wasStack = g_seq.running();
-    g_seq.abort();
-    mjkzzStackActive = false;
+    stackAbort();
     g_posLost = true;                                    // the board switched the driver off there: the motor let go
     g_faultLatched = true;
     railNote("Stopped at limit switch %s%s. Move off it the other way, then set Start and End again.", c == STOP_LIMIT_A ? "A" : "B", wasStack ? " during a stack" : "");
@@ -1169,11 +1460,12 @@ void carrierLoop() {
   if (g_seq.running()) {
     const rail::Want w = g_seq.poll(now, mot.moving);
     if (w.kind == rail::Want::MOVE_TO) {
-      if (!railMoveTo(w.ticks)) { g_seq.abort(); mjkzzStackActive = false; g_faultLatched = true; }
+      if (!railMoveTo(w.ticks)) { stackAbort(); g_faultLatched = true; }
     } else if (w.kind == rail::Want::FIRE) {
       railShoot(w.ms);
     } else if (w.kind == rail::Want::FINISHED) {
       mjkzzStackActive = false;
+      g_stackEnd = 1;
       railNote("Stack finished: %u shots.", (unsigned)g_seq.shot);
     }
   }
@@ -1189,7 +1481,7 @@ void carrierLoop() {
     slowMs = now;
     tmcPoll();
     if (drvFaulted() && (mot.moving || g_seq.running())) {
-      g_seq.abort(); railHalt(false); mjkzzStackActive = false; g_faultLatched = true;
+      stackAbort(); railHalt(false); g_faultLatched = true;
       railNote("Stopped: the motor driver reports a fault.");
     }
     // With the motor supply gone the driver is off anyway; drop the enable line so it comes back off.
@@ -1201,7 +1493,11 @@ void carrierLoop() {
   // Settings changed a moment ago are written once things are still (a flash write holds the step interrupt up).
   if (g_prefsDirty && !mot.moving && !g_seq.running() && (uint32_t)(now - g_prefsEditMs) > 1500) railSavePrefs();
 
-  if (currentMode == IR_CONTROL && (uint32_t)(now - screenMs) >= 150) { screenMs = now; railRefreshScreen(false); }
+  if (currentMode == IR_CONTROL && (uint32_t)(now - screenMs) >= 150) {
+    screenMs = now;
+    if (g_sleepArmedMs && (uint32_t)(now - g_sleepArmedMs) > 3000) { g_sleepArmedMs = 0; btnRailSleep.draw(tft); }   // "SURE?" times out
+    railRefreshScreen(false);
+  }
 }
 
 // ─────────────────────────────────────── for the dashboard (GET /rail) ──────
@@ -1228,7 +1524,8 @@ void carrierJson(String& out) {
     doc["stepActual"] = rail::actualStepTicks(j) * k;
     doc["depth"] = rail::depthTicks(j) * k;
     doc["shots"] = s.shots;  doc["shot"] = s.shot;  doc["phase"] = s.phase;
-    doc["seconds"] = rail::stackSeconds(j, s.set);
+    { rail::Settings use = s.set; use.waitMs = s.waitInUse; doc["seconds"] = rail::stackSeconds(j, use); }
+    doc["waitInUse"] = s.waitInUse;  doc["waitMeasured"] = s.waitMeasured;
     doc["moving"] = s.moving;  doc["limA"] = s.limA;  doc["limB"] = s.limB;
     doc["posLost"] = s.posLost;  doc["fault"] = s.fault;  doc["shutter"] = s.shutter;
     doc["vm"] = s.vmMv / 1000.0;  doc["heldUp"] = s.heldUp;
@@ -1242,7 +1539,7 @@ void carrierJson(String& out) {
     st["mstep"] = s.set.microsteps;  st["run"] = s.set.runMa;  st["idle"] = s.set.idleMa;  st["pitch"] = s.set.pitchUm;
     st["trev"] = s.set.stepsPerRev;  st["backlash"] = s.set.backlash128;  st["wait"] = s.set.waitMs;  st["hold"] = s.set.holdMs;
     st["snap"] = s.set.snapMs;  st["tout"] = s.set.timeoutMs;  st["speed"] = s.set.speedUmS;  st["reverse"] = s.set.reverse;
-    st["return"] = s.set.returnToStart;
+    st["return"] = s.set.returnToStart;  st["autowait"] = s.set.autoWait;
     JsonObject ir = doc["ir"].to<JsonObject>();
     ir["count"] = s.irCount;  ir["last"] = s.irLast;  ir["addr"] = s.irAddr;  ir["learn"] = s.learn;
     JsonArray codes = ir["codes"].to<JsonArray>();

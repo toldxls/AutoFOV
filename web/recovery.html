@@ -56,7 +56,8 @@
   <h2>Steps</h2>
   <ol>
     <li>Plug the device into the computer with the USB-C cable.</li>
-    <li>Click <strong>Recovery Flash</strong> below.</li>
+    <li>Click <strong>Recovery Flash</strong> below. (On the all-in-one
+        board with a FeatherS3[D], use the second button.)</li>
     <li>In the popup, pick the device's serial port and click
         <em>Connect</em>.</li>
     <li>Click <em>Install</em> and wait — do not unplug until it finishes.</li>
@@ -79,6 +80,34 @@
         GitHub&nbsp;Pages link, not a local file.
       </span>
     </esp-web-install-button>
+  </div>
+
+  <h2>The all-in-one board (FeatherS3[D])</h2>
+  <p>The FeatherS3[D] has more flash and its own layout, so it has its own
+     button. The firmware is the same. Plug the cable into the Feather's own
+     USB-C socket, not the board's charger socket. If you aren't sure which
+     Feather you have: the FeatherS3[D] is the one on the all-in-one board;
+     the hand-wired instrument uses the button above.</p>
+  <div class="flash-box">
+    <esp-web-install-button manifest="./recovery-manifest-16mb.json">
+      <button slot="activate"
+              style="background:#0a4a5a; color:#fff; border:0; cursor:pointer;
+                     font-size:15px; font-weight:bold; padding:13px 26px;
+                     border-radius:7px;">
+        Recovery Flash &mdash; FeatherS3[D]
+      </button>
+      <span slot="unsupported" class="bad">
+        This browser can't flash over USB — open this page in Chrome or Edge.
+      </span>
+      <span slot="not-allowed" class="bad">
+        Flashing needs a secure (https) connection — open the published
+        GitHub&nbsp;Pages link, not a local file.
+      </span>
+    </esp-web-install-button>
+  </div>
+  <div class="note">
+    Using the wrong button doesn't harm the Feather, but it won't run
+    properly afterwards: flash it again with the right one.
   </div>
 
   <div class="note">

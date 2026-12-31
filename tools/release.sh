@@ -9,6 +9,9 @@
 #   boot_app0.bin         — recovery: flashed at 0xe000 (otadata reset)
 #   manifest.json         — {version, sha256, bin} for the OTA update check
 #   recovery-manifest.json— ESP Web Tools install manifest
+#   bootloader-16mb.bin, partitions-16mb.bin, recovery-manifest-16mb.json
+#                         — the same recovery for a FeatherS3[D] (16 MB flash,
+#                           the all-in-one board). The app is the same file.
 #   index.html            — the recovery flasher page (site root)
 #
 # These are committed to the `gh-pages` branch via a git worktree, so the
@@ -105,6 +108,22 @@ for f in "$APP_BIN" "$BOOT_BIN" "$PART_BIN" "$BOOTAPP0"; do
     [ -f "$f" ] || { echo "ERROR: missing build artifact: $f"; exit 1; }
 done
 
+# The FeatherS3[D] has 16 MB of flash and its own layout (tools/partitions_16MB.csv).
+# Its recovery needs that layout and a bootloader whose header says 16 MB: the
+# browser flasher writes files as they are, so the size is stamped in here.
+# (tools/flash_feathers3d.sh does the same from the command line.)
+ESPTOOL=$(ls -1 "$HOME"/Library/Arduino15/packages/esp32/tools/esptool_py/*/esptool 2>/dev/null | sort -V | tail -1)
+GENPART=$(ls -1 "$HOME"/Library/Arduino15/packages/esp32/hardware/esp32/*/tools/gen_esp32part.py 2>/dev/null | sort -V | tail -1)
+[ -n "$ESPTOOL" ] && [ -n "$GENPART" ] || { echo "ERROR: esptool or gen_esp32part.py not found under ~/Library/Arduino15 — install the esp32 core."; exit 1; }
+BOOT16_BIN="$BUILD_DIR/bootloader-16mb.bin"
+PART16_BIN="$BUILD_DIR/partitions-16mb.bin"
+"$ESPTOOL" --chip esp32s3 merge-bin --flash-size 16MB -o "$BOOT16_BIN" 0x0 "$BOOT_BIN" >/dev/null \
+    || { echo "ERROR: could not make the 16 MB bootloader."; exit 1; }
+python3 "$GENPART" -q --flash-size 16MB tools/partitions_16MB.csv "$PART16_BIN" \
+    || { echo "ERROR: could not make the 16 MB partition table."; exit 1; }
+[ "$(wc -c < "$BOOT16_BIN" | tr -d ' ')" = "$(wc -c < "$BOOT_BIN" | tr -d ' ')" ] \
+    || { echo "ERROR: the 16 MB bootloader is not the size of the one it was made from."; exit 1; }
+
 SHA=$(shasum -a 256 "$APP_BIN" | awk '{print $1}')
 APP_SIZE=$(wc -c < "$APP_BIN" | tr -d ' ')
 
@@ -165,6 +184,8 @@ cp "$APP_BIN"  "$WT/firmware.bin"
 cp "$BOOT_BIN" "$WT/bootloader.bin"
 cp "$PART_BIN" "$WT/partitions.bin"
 cp "$BOOTAPP0" "$WT/boot_app0.bin"
+cp "$BOOT16_BIN" "$WT/bootloader-16mb.bin"
+cp "$PART16_BIN" "$WT/partitions-16mb.bin"
 cp web/recovery.html "$WT/index.html"   # served at the Pages site root
 : > "$WT/.nojekyll"   # serve files verbatim — no Jekyll processing
 
@@ -203,6 +224,26 @@ cat > "$WT/recovery-manifest.json" <<EOF
         { "path": "partitions.bin", "offset": 32768 },
         { "path": "boot_app0.bin",  "offset": 57344 },
         { "path": "firmware.bin",   "offset": 65536 }
+      ]
+    }
+  ]
+}
+EOF
+
+# The same for a FeatherS3[D]. Its saved settings sit at the same place in both
+# layouts and are left alone here too.
+cat > "$WT/recovery-manifest-16mb.json" <<EOF
+{
+  "name": "AutoFOV V12 (FeatherS3[D])",
+  "version": "$VERSION",
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        { "path": "bootloader-16mb.bin", "offset": 0 },
+        { "path": "partitions-16mb.bin", "offset": 32768 },
+        { "path": "boot_app0.bin",       "offset": 57344 },
+        { "path": "firmware.bin",        "offset": 65536 }
       ]
     }
   ]

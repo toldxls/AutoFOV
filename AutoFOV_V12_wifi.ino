@@ -264,6 +264,8 @@ bool wifiRequestRestart() {
     restartPendingMs = millis(); if (!restartPendingMs) restartPendingMs = 1;
     return true;
 }
+// For the carrier tab: is a firmware update under way (the flash being written)?
+bool wifiOtaBusy() { return otaInProgress; }
 // Version string of the firmware in the *inactive* OTA slot — the rollback
 // target.  Read once at boot from NVS (see wifiSetup).  esp_app_desc_t can't
 // supply this: arduino-esp32 ships a precompiled esp_app_desc, so its
@@ -1243,6 +1245,10 @@ void wifiLoop() {
     if (restartPendingMs && !otaInProgress && (millis() - restartPendingMs) > 800UL) {
         Serial.println("[WiFi] deferred restart firing");
         tofTrendCheckpoint("restart");
+        // On the all-in-one board a power cycle or sleep that was asked for
+        // happens here, in place of the restart. It returns if there was
+        // nothing to do, or the power cycle did not happen.
+        carrierBeforeRestart();
 
         ESP.restart();
     }

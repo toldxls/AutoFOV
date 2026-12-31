@@ -60,7 +60,7 @@ the Feather. Checked against the FeatherS3[D]'s pinout card on 12/30/26.
 | MI | 37 | 37 | unused | **red LED** |
 | RX / TX | 38 / 39 | 44 / 43 | unused | **motor driver's serial line** |
 | D13 | 13 | 11 | unused | **DRV_EN**: high lets the motor run |
-| D12 | 12 | 10 | infrared LED | **QT_OFF** (held low; see "Not done yet") |
+| D12 | 12 | 10 | infrared LED | **QT_OFF**: a short pulse restarts the sensors; held 3 s it power-cycles the board |
 | D11 | 11 | 7 | touch interrupt | touch interrupt |
 | D10 | 10 | 3 | screen D/C | screen D/C |
 | D9 | 9 | 1 | screen select | **remote receiver** (input) |
@@ -119,6 +119,14 @@ travel is pressed.
 - **Wait, Snap, Hold, T.Out** as on its TIME menu. For each picture: move,
   Wait, hold the shutter contact for Snap, stay still for Hold, move on.
   T.Out is the driver's own stand-still timer and tops out at 5.5 s.
+- **Wait can come from the vibration monitor** ("Wait comes from" on the RAIL
+  panel; off by default). The monitor already works out, from each stack, how
+  long the rig takes to settle after a move and keeps a suggested wait. With
+  this on, a stack uses that figure in place of the Wait setting, held between
+  0.2 and 10 s and fixed when the stack starts. Until a stack has been
+  measured it uses the Wait setting. If the wait in use is too short the
+  monitor sees the rig still moving at the shutter and reports its longest
+  time, so the next stack waits longer.
 - **Two settings it does not have:** top speed, and "turn the other way".
 - **Not carried over:** the flash/light output (L.On, L.Dur) and the focus
   line, because the board has neither.
@@ -133,6 +141,16 @@ travel is pressed.
   idle, 1000 µm pitch, 400 steps a turn, Wait 1500, Snap 300, Hold 500 ms,
   top speed 2 mm/s, go back to Start after a stack. 880 mA is "1.25 A if that
   figure on the MJKZZ is a peak". Raise it only if the rail skips steps.
+- **On a weak charger the motor current is held down**, so the input fuse is
+  not asked for more than it carries: all of the Power setting from 12 V up,
+  no more than 600 mA at 9 V, and evenly between (975 mA at 10.5 V, say). The
+  RAIL panel says when it is doing this.
+- **"Stack done" comes from the stack itself.** The dashboard's notice, the
+  phone push and the vibration report fire when the last picture's Hold is
+  over and the rail is back at Start, however short the stack was. A stack
+  that was stopped is reported as stopped, not done, unless every picture had
+  already been taken and it was only on its way back. (Pictures taken one at a
+  time still end the old way, after five seconds of quiet.)
 
 ## The remote
 
@@ -174,6 +192,35 @@ no hardware in it, checked byte for byte against python-broadlink by
 `bash tools/test_broadlink_core.sh`). As of 12/30/26 it has not sent anything
 through a real RM4.
 
+## Restarting the sensors, power-cycling the board, and sleep
+
+All three are on the RAIL panel's "Power and checks" card. Sleep is also on
+the device's RAIL screen (top, two taps).
+
+- **Restart the sensors.** Cuts the power to the distance sensor and the
+  accelerometer for 85 ms and starts both again from cold. It takes about
+  three quarters of a second and is refused while the rail is moving. It
+  happens by itself when the distance sensor is still silent after three full
+  re-initialisations, which is as far as the hand-wired instrument can go.
+  The distance sensor is then treated as cold, as after a power-on.
+- **Power-cycle the board.** Switches the board's 3.3 V off and on: the
+  Feather, the screen, the touch panel, the sensors and the motor driver's
+  logic all start from cold, about five seconds in all. The charger side
+  stays up; only the power button does that. If the power never goes (this
+  circuit is still paper only), the firmware restarts the ordinary way two
+  seconds later and the diagnostics screen shows "PWR-CYCLE FAILED".
+- **Sleep.** Motor off, shutter open, distance sensor's laser off, screen and
+  backlight off, WiFi off, then the chip's deep sleep. **Touch the screen** to
+  wake it, or **press a button on the remote twice** (or hold one down for a
+  moment). The dashboard cannot wake it. Waking is a start from the beginning
+  and takes a few seconds. The press that wakes it is not acted on, so waking
+  it with START does not start a stack.
+  Anything infrared wakes the chip (sunlight on the receiver, a TV remote).
+  When that happens it stays dark, listens for three seconds for the rail's
+  own remote, and goes back to sleep if it doesn't hear it.
+  Sleep saves the Feather's and the screen's share only: the 5 V converter
+  and the motor driver stay powered from the charger.
+
 ## Bringing a board up
 
 Do these in order. Keep the RUN link (JP3) **open** until step 6.
@@ -200,30 +247,32 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
    power button. If forward runs away from switch A, set "Turn the other way".
    Then run onto each switch slowly and confirm the motor stops.
 7. **A short stack**, watching the shot count and the vibration monitor's
-   pulse marks, which now come from the firmware's own shutter pulse.
+   pulse marks, which now come from the firmware's own shutter pulse. "Stack
+   done" should arrive as the rail gets back to Start.
+8. **Restart the sensors** from the RAIL panel, with a scope on the sensors'
+   3.3 V if you can: it should drop for about 85 ms and both sensors should
+   come back (the note on the panel says so).
+9. **Power-cycle the board**, scope on the board's 3.3 V: it should fall to
+   nothing and come back within about a second, and the diagnostics screen
+   should show POWERON for that start, not "PWR-CYCLE FAILED".
+10. **Sleep**, then wake it by touch, and again by the remote. Check that the
+    motor stays off and the camera does not fire going in or coming out, and
+    that the backlight stays dark while it listens after an infrared wake.
 
 ## Not done yet
 
-- **Sleep** and waking by touch or remote.
-- **Sensor power reset and the whole-board software reset** on `QT_OFF`. The
-  pin is driven low and left alone. The rules for when they are written: for
-  a sensor reset hold SDA and SCL low, `QT_OFF` high for 80 to 100 ms, never
-  more than 100 ms and not more often than once a second, and never in the
-  first second after a software reset; holding it high for 3 s and then
-  driving it low power-cycles everything on 3.3 V (paper only: scope the
-  3.3 V rail on the first board before relying on it).
-- **Stack-done from the sequence itself.** The shutter watcher still decides a
-  stack has ended from five seconds of silence, exactly as it does for the
-  MJKZZ; it now watches the firmware's own shutter line. It works, but the
-  sequence knows the real end and could say so directly.
-- **Vibration-aware settling:** using the measured settle time as the Wait.
-- **Scaling current to supply** is one step only: under 11 V the run current
-  is held to 600 mA.
-- **A recovery image for the FeatherS3[D].** The browser flasher on gh-pages
-  writes the 4 MB layout. It would still boot, with the smaller slots.
+- **Waiting for the rig to be still, live.** "Wait comes from the vibration
+  monitor" uses the settle time measured on earlier stacks. It does not watch
+  the accelerometer during the wait and fire the moment things are quiet.
+- **Sleeping by itself.** Sleep is only ever asked for. The screen's own dim
+  and sleep timers still just turn the backlight off, with WiFi up.
 - **Whether the Adafruit Feather on this board is worth supporting.** It is
   wired up in the pin table, but it back-feeds a computer through its USB
   socket (unplug the charger first) and needs the JP6 link re-made to ground.
+
+The USB recovery page now has a second button for the FeatherS3[D], with the
+16 MB layout. It is published by the next release; until then use
+`tools/flash_feathers3d.sh`.
 
 ## Things to know while working on it
 
@@ -246,6 +295,18 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
 - When a limit switch trips, the board itself switches the driver off and the
   motor lets go, so the position is treated as lost: Start and End have to be
   set again before a stack will start.
+- `QT_OFF` has two jobs on one line, told apart by time, so the firmware is
+  strict about it: a sensor restart is 85 ms and is dropped by a timer of its
+  own (nothing that holds `loop()` up can stretch it), never within two
+  seconds of starting up, never twice within a second. Both I2C lines are held
+  low while the sensors have no power.
+- Asleep, a pin that is not held floats. The motor's enable line, STEP, DIR,
+  the shutter, `QT_OFF`, the LEDs, the backlight and the screen's select line
+  are all held at their safe levels through the sleep, and let go on waking
+  only after each has been set to the same level again.
+- A power cycle or sleep goes the way an ordinary restart does (the dashboard
+  is told, the trend is saved) and takes the restart's place at the last step:
+  `carrierBeforeRestart()`, called from the wifi tab.
 - The charger chip keeps whatever voltage was last asked for until the cable
   is pulled, so 15 V is asked for again at every start. 20 V is never asked
   for: the surge clamp is a 20 V part.
