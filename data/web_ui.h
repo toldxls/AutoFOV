@@ -3,10 +3,10 @@
 #pragma once
 #include <pgmspace.h>
 
-#define BUILD_VERSION "12.7.82"
-#define BUILD_COMMIT  "8184ae0"
-#define BUILD_SLOC    33054
-#define BUILD_SKB     1855
+#define BUILD_VERSION "12.7.83"
+#define BUILD_COMMIT  "5d2f91f"
+#define BUILD_SLOC    33140
+#define BUILD_SKB     1860
 #define WEB_UI_HTML_GZ_TAG "4ee73faa"   // sha1 of the gzip blob — ETag for GET /
 
 // 1089978 bytes raw  ->  592931 bytes minified  ->  167547 bytes gzip
