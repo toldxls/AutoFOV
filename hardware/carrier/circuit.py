@@ -1,4 +1,4 @@
-"""The circuit of the AutoFOV all-in-one board, revision 2.0, as data.
+"""The circuit of the AutoFOV all-in-one board, revision 2.1, as data.
 
 This board replaces the MJKZZ StackRail controller as well as the hand wiring.
 It carries the screen and a Feather, takes power from a USB-C power-delivery
@@ -11,8 +11,10 @@ against its maker's datasheet (named beside it), and two independent reviews
 (electrical; mechanical and connectors) have been through it and their
 findings taken in. make_board.py places the
 parts and route.py routes them on four layers; the routed board passes KiCad's
-design-rule check. It has not been simulated or built, and the routing is an
-autorouter's except where route.py lays a connection by rule first.
+design-rule check. The soft start, the sensors' power switch and the software
+reset were simulated on 12/31/26 across the spread of their transistors
+(sim/simulate.py; all three hold). Nothing has been built, and the routing is
+an autorouter's except where route.py lays a connection by rule first.
 The earlier plain carrier is kept in plain-carrier-draft/.
 
 The board is a sandwich. The 2.8-inch screen (Adafruit 2090) is soldered to
@@ -35,12 +37,17 @@ GPIO number:
     D11        11                  7                 23                 touch interrupt
     D10        10                  3                 22                 screen D/C
     D9         9                   1                 21                 infrared receiver
-    D6         6                   38                20                 blue LED
+    D6         6                   38                20                 the motor driver's fault and stall line
     3rd pin    (3.3 V)             0                 61                 screen CS (Unexpected Maker boards only)
     D5         5                   33                19                 limit switch B
     SCL/SDA    4/3                 9/8               6/7                I2C
 
 Every header position that carries a GPIO on all three boards is now used.
+Anything more goes on the I/O expander (U4), eight slow lines on the I2C bus:
+the blue LED, the screen's reset, the charger's "agreed" line, and five spares
+on pads (revision 2.1). The FeatherS3[D] also has a second QT socket of its
+own, on two pins that are not on its headers (GPIO 15 and 16) and a 3.3 V it
+can switch: a separate I2C bus this board leaves free.
 Two positions are left unconnected on purpose because the boards disagree
 about them: the third pin of the long row (3.3 V on the Adafruit board, a
 boot-strapping GPIO on both Unexpected Maker boards) and the last pin of the
@@ -94,6 +101,7 @@ N = {
     "1uF 50V": "C15849",            # Samsung CL10A105KB8NNNC
     "4.7uF": "C19666",              # Samsung CL10A475KO8NNNC, 16 V
     "0R15": "C2683383",             # Ever Ohms RLH12FTCR150, 1206 current-sense resistor, 1 %, 1 W
+    "TCA9554": "C477924",           # TI TCA9554PWR, TSSOP-16: eight I/O lines on I2C
     "4.7k": "C23162",
     "BAT54": "C21107",              # onsemi BAT54HT1G, SOD-323 Schottky: 1 cathode, 2 anode
     "74LVC1G157": "C42437002",      # TECH PUBLIC TP74LVC1G157S6, SOT-23-6, a two-way selector: 1 I1, 2 GND, 3 I0, 4 Y, 5 VCC, 6 S
@@ -158,8 +166,15 @@ FEATHER_USES = {
     # On the Adafruit board the same position is 3.3 V, so that board cannot
     # drive it: see the link JP6.
     "pin3": "FEATHER_P3",
-    # The two status LEDs on the right-hand edge.
-    "D6": "LED_BLU", "MI": "LED_RED",
+    # The red status LED on the right-hand edge. (The blue one is on the
+    # expander, U4, since revision 2.1; its pin went to the driver's fault line.)
+    "MI": "LED_RED",
+    # The motor driver's fault and stall output, on a real pin so that it can
+    # interrupt the firmware the moment it rises. Through 1 k (R57): the
+    # driver's pin is a push-pull output, and if this board is ever taken for
+    # the hand-wired instrument the firmware drives this position as the
+    # screen's reset.
+    "D6": "DRV_DIAG",
     # The infrared receiver's output. It is on D9 and not on MI, which the
     # red LED has, because D9 is a pin that can wake the chip from deep sleep
     # on both Feathers (GPIO9 and GPIO1) and MI (GPIO37) is not: with this the
@@ -190,15 +205,18 @@ FEATHER_USES = {
 # 3.3 V output on the next-but-one pin and the jumpers stop mattering. IM0
 # stays low. (Found by the independent review.)
 #
-# Its reset pin is not wired: the screen board has its own reset chip (IC4,
-# an APX803, with a 10 k pull-up, in Adafruit's board file), and Adafruit's
-# notes call the pin optional. Its select pin IS driven, through the link
+# Its reset pin was not wired before revision 2.1: the screen board has its own
+# reset chip (IC4, an APX803, with a 10 k pull-up, in Adafruit's board file),
+# and Adafruit's notes call the pin optional. It now goes to the expander
+# (U4) through 1 k (R58), so that the firmware can reset the screen alone;
+# left as an input, which is how the expander wakes, the line is the screen's
+# own and nothing has changed. Its select pin IS driven, through the link
 # JP6. For one revision it was tied to ground to save a Feather pin; the
 # third review showed why that will not do: the screen counts bits from the
 # moment its select goes low, so if the firmware is ever reset part-way
 # through a byte, the screen is out of step from then on and nothing but
 # switching its power off can put it right.
-SCREEN_SPI_ROW = ("GND", "TFT_VIN", "TFT_3VO", "SCK", None, "MOSI", "TFT_CS", "TFT_DC", None, "TFT_LITE",
+SCREEN_SPI_ROW = ("GND", "TFT_VIN", "TFT_3VO", "SCK", None, "MOSI", "TFT_CS", "TFT_DC", "TFT_RST", "TFT_LITE",
                   "GND", "TOUCH_INT", "SDA", "SCL", "TFT_3VO", "TFT_3VO", "TFT_3VO", None, "SD_CS", None)
 # Its 8-bit-side row (JP1) is soldered only to hold the screen. Pads 1 and 12
 # are ground on the screen, so they join the ground plane here; the rest land
@@ -286,11 +304,49 @@ PARTS = {
     # Pull-ups for the I2C bus, on this board. Everything else on the bus
     # brings its own: about 10 k each from the screen (twice), the Feather
     # and each sensor board, and 7 to 15 k inside the power-delivery chip.
-    # With 10 k here the bus is pulled up by about 1.5 k all told, which
-    # leaves room in the 3 mA a device may sink for one more board on the
+    # With 10 k here the bus is pulled up by about 1.4 k all told, which
+    # leaves room in the 3 mA a device may sink for two more boards on the
     # cable. (4.7 k here, as first fitted, left none: the fourth review.)
+    # For a day of revision 2.1 they were left off, to make room for a third
+    # board. The review put them back: with no charger plugged in, the
+    # power-delivery chip's own pull-ups hang on a dead rail and load the bus,
+    # and with the sensor cable out as well these two are a good part of what
+    # holds the lines up. A further sensor can go on the FeatherS3[D]'s own
+    # second QT socket, which is a separate bus.
     "R51": r("10k", "SCL", "3V3"),
     "R52": r("10k", "SDA", "3V3"),
+    # The I/O expander: eight more lines, slow ones, on the I2C bus. A
+    # Feather has 21 usable pins and this board used every one; this chip is
+    # where anything else goes. TI TCA9554, TSSOP-16 (its datasheet SCPS233E,
+    # section 5): 1 A0, 2 A1, 3 A2, 4 to 7 P0 to P3, 8 GND, 9 to 12 P4 to P7,
+    # 13 INT, 14 SCL, 15 SDA, 16 VCC. Address 0x20 with A0 to A2 low, clear of
+    # the power-delivery chip (0x22 or 0x23), the distance sensor (0x29), the
+    # FeatherS3[D]'s battery gauge (0x36), the touch panel (0x38), the
+    # accelerometer (0x6A) and a BME680 (0x76 or 0x77).
+    # Every line wakes as an input with 100 k up to 3.3 V inside the chip
+    # (section 8.3.1), so each use below is one that is safe pulled weakly
+    # high until the firmware takes it over:
+    #   P0  the blue LED: high lights it, through Q26. R54 is 10 k, not 100 k,
+    #       so that the chip's own pull-up leaves Q26's gate at 0.3 V.
+    #   P1  the screen's reset, through R58: driven low to reset it, otherwise
+    #       left an input.
+    #   P2  the charger's "agreed" line, read: low once the charger has agreed.
+    #       It is the same line that lights D21. Through 1 k (R59), so that a
+    #       firmware slip that drives this line high cannot fight the charger
+    #       chip's pin pulling it low.
+    #   P3 to P7  spare, each on a pad (TP5 to TP9).
+    # Its interrupt output has no Feather pin to go to and is left open; the
+    # firmware reads the chip when it wants to know.
+    # It is on the board's own 3.3 V, not the sensors' switched supply, so a
+    # sensor restart does not touch it; the whole-board power cycle resets it
+    # with everything else.
+    "U4": part("TCA9554", "TSSOP-16_4.4x5mm_P0.65mm", N["TCA9554"],
+               {1: "GND", 2: "GND", 3: "GND", 4: "LED_BLU", 5: "XP_TFT_RST", 6: "XP_PD_GOOD", 7: "XP3", 8: "GND",
+                9: "XP4", 10: "XP5", 11: "XP6", 12: "XP7", 13: None, 14: "SCL", 15: "SDA", 16: "3V3"}),
+    "C47": c("100nF", "3V3", "GND"),
+    "R58": r("1k", "XP_TFT_RST", "TFT_RST"),
+    "R59": r("1k", "XP_PD_GOOD", "PD_GOOD_N"),
+    "TP5": tp("XP3"), "TP6": tp("XP4"), "TP7": tp("XP5"), "TP8": tp("XP6"), "TP9": tp("XP7"),
     # The infrared receiver: a side-looking one on the left-hand edge (where
     # on it depends on the layout), its two lenses level with the edge and
     # looking out sideways. With the screen facing forward this face of the board is the
@@ -319,7 +375,8 @@ PARTS = {
     #           the same line that fires the camera, so it needs no firmware
     #           and no Feather pin, and it shows a pulse even if the firmware
     #           that ought to report it has stopped.
-    #   blue  - LED_BLU high lights it, through Q26. The firmware's to use.
+    #   blue  - LED_BLU high lights it, through Q26. The firmware's to use,
+    #           by way of the expander (U4, line P0) since revision 2.1.
     #   red   - LED_RED high lights it, straight from the pin. The firmware's.
     # White and blue need about 3 V, too close to 3.3 V to run from a pin, so
     # each runs from the 5 V that feeds the Feather, through a transistor,
@@ -335,7 +392,7 @@ PARTS = {
     "D25": part("blue LED, side", "LED_side_2106", N["side LED blue"], {1: "LEDB_K", 2: "LEDB_A"}),
     "R47": r("470R", "VUSB", "LEDB_A"),
     "Q26": part("2N7002", SOT23, N["2N7002"], {1: "LED_BLU", 2: "GND", 3: "LEDB_K"}),
-    "R54": r("100k", "LED_BLU", "GND"),              # so it stays dark while the Feather starts
+    "R54": r("10k", "LED_BLU", "GND"),               # so it stays dark until the firmware lights it (10 k: see U4)
     "D26": part("red LED, side", "LED_side_2106", N["side LED red"], {1: "GND", 2: "LEDR_A"}),
     "R48": r("330R", "LED_RED", "LEDR_A"),
 
@@ -366,8 +423,8 @@ PARTS = {
     # the 12 V the MJKZZ ran on: 12 V is an optional level that many chargers
     # lack, and the motor driver regulates current whatever the voltage. Not
     # 20 V: the surge clamp below has to stay under the driver's 32 V limit.
-    # CFG2 and CFG3 are its I2C pins and may float; they are kept off the
-    # sensor bus on purpose. KiCad has no footprint for this package, so
+    # CFG2 and CFG3 are its I2C pins; they join the board's bus through the
+    # links JP4 and JP5 (below). KiCad has no footprint for this package, so
     # make_board.py draws one: the board house's own land pattern for this
     # part number (ten 0.6 x 1.5 mm pads on a 1.0 mm pitch, rows 6.0 mm apart,
     # ground pad 3.3 x 2.1 mm), which agrees with the drawing in section 9.1
@@ -398,9 +455,9 @@ PARTS = {
     "C20": c("1uF 50V", "VBUS", "GND"),              # the datasheet's 1 uF on VHV, rated for the bus voltage
     "R20": r("56k", "PD_CFG", "GND"),                # asks for 15 V
     # PG is an open drain that pulls low once the charger has agreed. It
-    # lights an LED from 3.3 V; no Feather pin is spent on it because the
-    # firmware measures the motor supply itself (VM_SENSE). KiCad's LED
-    # footprint: pad 1 cathode, pad 2 anode.
+    # lights an LED from 3.3 V, and the firmware reads it on the expander (U4,
+    # line P2) beside measuring the motor supply itself (VM_SENSE). KiCad's
+    # LED footprint: pad 1 cathode, pad 2 anode.
     "D21": part("red LED", "LED_0603_1608Metric", N["red LED"], {1: "PD_GOOD_N", 2: "PD_LED_A"}),
     "R21": r("1k", "3V3", "PD_LED_A"),
     # Resettable fuse, 1.5 A hold, rated 24 V (Bourns MF-MSMF150/24X).
@@ -475,9 +532,11 @@ PARTS = {
     # Strapping, each from the same section: CLK to ground for the internal
     # clock; MS1 and MS2 low for serial address 0; SPREAD and STDBY low;
     # VREF open (full scale, section 9); pin 25 to ground; INDEX unused.
+    # DIAG (pin 11) goes to the Feather through R57: high on a stall or a
+    # driver fault, cleared by taking the enable line off (section 2.2).
     "U22": part("TMC2209-LA", "TMC2209_QFN-28_5x5mm", "C2150710",
                 {1: "OB2", 2: "DRV_ENN", 3: "GND", 4: "CPO", 5: "CPI", 6: "VCP", 7: "GND", 8: "DRV_5V",
-                 9: "GND", 10: "GND", 11: None, 12: None, 13: "GND", 14: "DRV_UART", 15: "3V3",
+                 9: "GND", 10: "GND", 11: "DIAG_OUT", 12: None, 13: "GND", 14: "DRV_UART", 15: "3V3",
                  16: "STEP", 17: None, 18: "GND", 19: "DIR", 20: "GND", 21: "OA2", 22: "VM", 23: "BRA",
                  24: "OA1", 25: "GND", 26: "OB1", 27: "BRB", 28: "VM", 29: "GND"}),
     "C30": c("22nF 50V", "CPO", "CPI"),              # charge pump, 22 nF 50 V
@@ -488,13 +547,21 @@ PARTS = {
     "C35": part("100uF 35V", "CP_Elec_6.3x7.7", N["100uF 35V"], {1: "VM", 2: "GND"}),      # 1 is positive; at least 100 uF
     "C36": c("100nF", "3V3", "GND"),
     # Sense resistors, 0.15 ohm each: 1.35 A RMS (1.9 A peak) at full scale,
-    # the datasheet's formula (section 8). That is the ceiling; the firmware
-    # sets the running and holding currents below it. The MJKZZ this replaces
-    # offers 0.125 to 1.5 A in twelve steps on its feature list and names
-    # 1.875 A as its maximum on its settings page, so the ceiling is put near
-    # the top of that and not at the 0.96 A it was first given. The resistors
-    # are 1 W parts in the same size: the worst case is 0.55 W in one of them,
-    # with the motor held at full scale on a full step.
+    # the datasheet's formula and table (section 8). That is the ceiling; the
+    # firmware sets the running and holding currents below it. It is put
+    # there because that is what the chip can hold: its datasheet (section
+    # 20.1) gives 1.4 A RMS a coil as the figure for continuous running, and
+    # its headline 2 A only "with duty cycle limit, e.g. 1 s on, 1 s standby".
+    # The MJKZZ this replaces names 1.875 A as its maximum, which, counted as
+    # a peak, the way drivers of its kind count, is the same 1.9 A.
+    # For a day of revision 2.1 these were 0.10 ohm (1.92 A RMS), because the
+    # owner found 1.35 A too low a ceiling beside the 1.25 A he runs. The
+    # review showed the comparison was of an RMS figure with a peak one (his
+    # 1.25 A is 0.88 A RMS), that the chip would overheat held above 1.4 A,
+    # and that a larger full scale makes every current step coarser. More
+    # current than this needs a larger driver, not a smaller resistor.
+    # The resistors are 1 W parts in the same size: the worst case is 0.55 W
+    # in one of them, with the motor held at full scale on a full step.
     # Full scale is also what the driver falls back to after a reset, until
     # the firmware sets its current again; the driver is held off through a
     # reset, so that matters only if its logic supply dips while it runs.
@@ -554,9 +621,11 @@ PARTS = {
     # A ceramic reservoir right at the driver: the 100 uF can is further off.
     "C37": two("10uF 50V", C1206, N["10uF 50V"], "VM", "GND"),
     "R33": r("1k", "DRV_TX", "DRV_UART"),
-    # (The driver's fault output, pin 11, had a test pad. It is readable over
-    # the serial line, and its one track kept the chip's own 5 V capacitor
-    # from being wired the short way, so the pad went.)
+    # The driver's fault and stall output, pin 11, to the Feather's D6
+    # position through 1 k. (It once had only a test pad, which went because
+    # its track kept the chip's own 5 V capacitor from being wired the short
+    # way; the owner asked for the line itself in revision 2.1.)
+    "R57": r("1k", "DIAG_OUT", "DRV_DIAG"),
     "C38": two("10uF 50V", C1206, N["10uF 50V"], "VM", "GND"),     # a second ceramic reservoir, joined by rule to the other supply pin
     # The motor, as on the MJKZZ's motor port (its manual: "four pins with
     # 2.54mm (0.1 inch) apart. The pin arrangement is A+, A-, B+, and B-."), so
@@ -620,7 +689,12 @@ PARTS = {
     # This is the third review's circuit. The first version had Q25's source
     # on ground; it would have cut the power for a few milliseconds only,
     # because the power going off is itself what stopped C45 charging.
-    # It has been worked through on paper and not built: try it on the bench.
+    # Simulated on 12/31/26 (sim/simulate.py), not built: try it on the bench.
+    # It rests on the Feather's enable pin being pulled up weakly. The
+    # FeatherS3[D] has 100 k there (R10 on its schematic) and the simulation
+    # still works at 30 k; at 10 k, with a 2N7002 at the top of its threshold
+    # range, the enable current through R39 lifts Q25's source far enough to
+    # turn it off again and the power never goes.
     "Q25": part("2N7002", SOT23, N["2N7002"], {1: "PWR_CYCLE", 2: "QT_OFF", 3: "FEATHER_EN"}),
     "R49": r("100k", "QT_OFF", "PWR_CYCLE"),
     "C45": two("10uF", C0805, N["10uF"], "PWR_CYCLE", "GND"),
@@ -692,7 +766,7 @@ OPEN = (
     "J21, the motor socket: a trial of the real cable's plug in a JST XH socket (the owner says the MJKZZ's is a "
     "full housing; XH is the usual one on stepper cables, but it has not been tried)",
     "the limit interlock's sense: DIR high must drive toward switch A; set on the bench with the RUN link open",
-    "the software reset (Q25): worked through on paper only; and the soft start's new values: scope both",
+    "the software reset (Q25) and the soft start's new values: simulated (sim/simulate.py), not built: scope both",
     "which end of the side LEDs is the cathode: the maker's sheet contradicts itself; test a loose one or ask the board house",
     "what the power-delivery chip's I2C pins do to the bus with no charger plugged in; JP4 and JP5 can be cut",
     "the camera socket: the user's unit is 3.5 mm although the MJKZZ manual says 2.5 mm; try the plug",
@@ -715,6 +789,10 @@ FIRMWARE = (
     "after any driver reset",
     "driver set-up: GCONF.pdn_disable = 1 (the serial line is in use), GCONF.mstep_reg_select = 1 and CHOPCONF.MRES for "
     "the microstep (the MS pins are tied low, which alone would mean 1/8), clear GCONF.I_scale_analog, PWM_FREQ off 35 kHz",
+    "the blue LED, the screen's reset (low to reset, otherwise leave it an input) and the charger's 'agreed' line "
+    "are on the I/O expander at I2C 0x20, lines 0, 1 and 2; lines 3 to 7 are spare pads",
+    "the driver's fault and stall line is on the D6 position: high means stop, and taking the enable line off clears it",
+    "the sense resistors are 0.15 ohm: full scale is 1.35 A RMS (1.9 A peak), which is also all the driver can hold",
     "set the driver's direction bit so that DIR high drives toward limit switch A (the hardware interlock assumes it); "
     "never move with the driver's internal step generator (VACTUAL), which the interlock cannot see",
     "to reset the sensors: QT_OFF high, SDA and SCL low, 80 to 100 ms (never more, not more than once a second, and not in the first second after a software reset), "

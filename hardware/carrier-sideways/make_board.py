@@ -1,4 +1,4 @@
-"""Generate the AutoFOV all-in-one board, revision 2.0-S (carrier.kicad_pcb):
+"""Generate the AutoFOV all-in-one board, revision 2.1-S (carrier.kicad_pcb):
 the Feather lies left to right, so that its own USB socket is on the left edge
 with everything else. This is the board. An earlier layout with the Feather
 upright was retired (../carrier/retired-upright). The circuit, the router and
@@ -82,8 +82,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # on the left as it is looked at: the Feather moved up 14.4 mm to clear the
 # screen's back that way round, the motor driver moved down out from under it,
 # the infrared receiver and the motor socket changed places, low Feather
-# sockets fitted by hand, and the fourth pair of reviews' fixes.
-REV = "2.0-S"
+# sockets fitted by hand, and the fourth pair of reviews' fixes; 2.1 an I/O
+# expander (the blue LED, the screen's reset and the charger's "agreed" line
+# on it, five spare lines on pads) and the motor driver's fault line on the
+# Feather pin the blue LED had, with the fifth review's fixes.
+REV = "2.1-S"
 hints = json.load(open(os.path.join(HERE, "hints.json")))
 
 
@@ -119,6 +122,7 @@ LIBRARY = {
     "Jack_3.5mm_KoreanHropartsElec_PJ-320D-4A_Horizontal": "Connector_Audio",
     "SMDIP-4_W9.53mm": "Package_DIP",
     "SOT-583-8": "Package_TO_SOT_SMD",
+    "TSSOP-16_4.4x5mm_P0.65mm": "Package_SO",
     "SOT-23": "Package_TO_SOT_SMD", "SOT-23-6": "Package_TO_SOT_SMD", "D_SOD-323": "Diode_SMD",
     "SolderJumper-2_P1.3mm_Bridged_RoundedPad1.0x1.5mm": "Jumper",
     "D_SOD-123": "Diode_SMD", "D_SMA": "Diode_SMD", "D_SMB": "Diode_SMD",
@@ -710,7 +714,10 @@ for ref, x, y, rot in (
     ("C33", -13.45, 8.2, 90), ("C36", -8.6, 7.9, 0),
     ("R30", -15.4, 10.1, 90), ("R31", -15.4, 15.9, 270),         # sense resistors
     ("C34", -13.45, 17.8, 270), ("C30", -10.2, 19.2, 0), ("C31", -7.0, 19.2, 0),
-    ("C32", -6.3, 14, 90),                                      # the chip's own 5 V: ground end beside its ground pins
+    # The chip's own 5 V: ground end beside its ground pins. It stands 0.8 mm
+    # lower than it did, so that the fault pin (the fourth up that side) has a
+    # way out to the right above it.
+    ("C32", -6.3, 14.8, 90),
     ("R33", -5.3, 11, 0), ("R36", -4.9, 8.6, 0),
     ("C38", -17.9, 9.4, 90),                                     # the second ceramic reservoir, by the upper supply pin
     # the hardware stop: the transistor that switches the driver on, the
@@ -726,6 +733,15 @@ for ref, x, y, rot in (
     ("Q27", 9.4, -23.9, 0), ("R56", 9.4, -21.1, 0),             # what drains the 3.3 V rail during that reset
     # the I2C pull-ups, above the two pins they serve
     ("R51", 10.87, -13.3, 90), ("R52", 13.41, -13.3, 90),
+    # The I/O expander, in the open ground to the right of the motor-supply
+    # divider and below the strip kept clear for the aerial, with its supply
+    # capacitor at its supply pin (top right) and the two resistors on its
+    # screen-reset and charger lines beside it. Its five spare lines are on a
+    # row of pads beneath it, numbered on the board.
+    ("U4", 19.0, 11.5, 0), ("C47", 25.0, 9.2, 0), ("R58", 25.0, 11.3, 0), ("R59", 25.0, 13.4, 0),
+    ("TP5", 13.9, 17.3, 0), ("TP6", 16.4, 17.3, 0), ("TP7", 18.9, 17.3, 0), ("TP8", 21.4, 17.3, 0), ("TP9", 23.9, 17.3, 0),
+    # the resistor in the driver's fault line, between the long socket row and the enable parts
+    ("R57", -2.0, 6.2, 0),
     # static protection for the USB-C socket's small pins, and the two links to the power-delivery chip's I2C pins
     ("D27", -16.8, 24.0, 0), ("JP4", -21.0, 34.2, 0), ("JP5", -17.6, 34.2, 0), ("D28", -13.9, 34.2, 0),
     # the limit interlock: the selector, its capacitor, the diode into the enable gate, the pull-down on DIR
@@ -787,6 +803,10 @@ text("RUN", 5.9, 7.4, 1.0, bold=True)                # beside the motor's solder
 for label, ref in (("VM", "TP2"), ("5V", "TP3"), ("G", "TP4")):
     x, y = pad_xy(placed[ref], 1)
     text(label, x + 1.9, y - 0.6, 1.0)
+for digit, ref in zip("34567", ("TP5", "TP6", "TP7", "TP8", "TP9")):   # the expander's spare lines
+    x, y = pad_xy(placed[ref], 1)
+    text(digit, x, y - 1.7, 1.0)
+text("IO", 26.2, 17.3, 1.0, bold=True)
 text("TFT VIN", -3.6, -31.4, 1.0)
 text("3V", -16.5, -33.3, 1.0)
 text("5V", -13.2, -33.3, 1.0)

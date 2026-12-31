@@ -1,5 +1,5 @@
 {
-  "rev": "2.0-S",
+  "rev": "2.1-S",
   "usb_edge": "left",
   "ir_view": "It sits between the QT plug and the motor plug, beside the Feather's USB end.",
   "trunks": [

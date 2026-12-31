@@ -299,7 +299,26 @@ if chip:
 # Nor does anything run on the front between the two pads of the converter's feedback resistors
 # or of its coil: the router took the Feather's 5 V feed between the pads of R27, a fifth of a
 # millimetre from the feedback node (found by the fifth review).
-for ref in ("R26", "R27", "L1"):
+# The same for the three resistors that stand in a line to protect it (the driver's fault line,
+# the screen's reset, the charger's "agreed" line), and no via there either: the router put a via
+# between the pads of R57, where a solder bridge would have shorted the resistor out and nothing
+# would have shown it (found by the review of revision 2.1-S).
+for ref in ("R57", "R58", "R59"):
+    two = [p for p in pads if p["ref"] == ref]
+    if len(two) == 2:
+        x1, y1 = min(p["bbox"][0] for p in two), min(p["bbox"][1] for p in two)
+        x2, y2 = max(p["bbox"][2] for p in two), max(p["bbox"][3] for p in two)
+        for iy in range(max(0, cy(y1) - 2), min(NY - 1, cy(y2) + 2) + 1):
+            for ix in range(max(0, cx(x1) - 2), min(NX - 1, cx(x2) + 2) + 1):
+                no_via[iy * NX + ix] = 1
+# The expander's spare lines are on pads meant to have wires soldered to them by hand. No other
+# net's copper comes within a millimetre of one on the front: the router ran a motor-supply track
+# 0.2 mm from the first, where a blob of solder would have put 15 V on a 5 V pin (the same review).
+for p in pads:
+    if p["ref"] in ("TP5", "TP6", "TP7", "TP8", "TP9"):
+        x1, y1, x2, y2 = p["bbox"]
+        mark_rect(F, x1 - 0.8, y1 - 0.8, x2 + 0.8, y2 + 0.8, net_id.get(p["net"], NOBODY))
+for ref in ("R26", "R27", "L1", "R57", "R58", "R59"):
     two = [p for p in pads if p["ref"] == ref]
     if len(two) == 2:
         (ax1, ay1, ax2, ay2), (bx1, by1, bx2, by2) = two[0]["bbox"], two[1]["bbox"]

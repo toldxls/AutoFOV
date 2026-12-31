@@ -14,7 +14,7 @@ PARTS = {
             "A low strip of twelve sockets, 5 mm high and soldered by hand, that the Feather's shorter row of pins pushes into.",
             "Carries the Feather's 5 V input, the I2C wires to the sensors and touch panel, the screen's "
             "data/command line, the motor-enable and sensor-reset lines, one limit switch, the infrared receiver's output "
-            "and the blue LED. Its pins come through to the back, over the screen's flat cable, and are snipped flush."),
+            "and the motor driver's fault line. Its pins come through to the back, over the screen's flat cable, and are snipped flush."),
     "J11": ("Feather socket, 16-pin row",
             "A low strip of sixteen sockets, 5 mm high and soldered by hand, for the Feather's longer row of pins.",
             "Carries 3.3 V and ground from the Feather, the step and direction lines to the motor driver, "
@@ -94,9 +94,11 @@ PARTS = {
             "A status light for the firmware to use as it likes: WiFi connected, waiting, a limit reached."),
     "R47": ("Blue LED resistor", "A 470 ohm resistor.", "Sets the blue LED's current, about 4 mA from 5 V."),
     "Q26": ("Blue LED switch", "A small N-channel transistor.",
-            "Turns the blue LED on when the Feather's pin goes high. A blue LED needs about 3 V, too close "
+            "Turns the blue LED on when the expander's line goes high. A blue LED needs about 3 V, too close "
             "to 3.3 V to run from a pin, so it runs from 5 V through this."),
-    "R54": ("Blue LED pull-down", "A 100 k resistor to ground.", "Keeps the blue LED dark while the Feather is starting up."),
+    "R54": ("Blue LED pull-down", "A 10 k resistor to ground.",
+            "Keeps the blue LED dark until the firmware lights it. It is 10 k so that it wins against the weak "
+            "pull-up the expander has on every line when it wakes."),
     "D26": ("Red LED (status)", "A side-emitting red LED on the right edge.",
             "A second status light for the firmware: a fault, a stop."),
     "R48": ("Red LED resistor", "A 330 ohm resistor.", "Sets the red LED's current, about 4 mA."),
@@ -178,7 +180,8 @@ PARTS = {
             "Shares the fast current pulses with C37, so less of the driver's ripple reaches the tall can."),
     "R30": ("Coil A current sensor", "A 0.15 ohm, 1 W power resistor.",
             "The driver measures coil A's current across it. Its value sets the most current the driver "
-            "can ever push, 1.35 A; the firmware sets what the motor actually gets."),
+            "can ever push, 1.35 A, which is also about what the driver chip can hold without overheating; "
+            "the firmware sets what the motor actually gets."),
     "R31": ("Coil B current sensor", "A 0.15 ohm, 1 W power resistor.", "The same for coil B."),
     "R32": ("Motor-off pull-up", "A 10 k resistor to 3.3 V on the driver's enable pin.",
             "Holds the motor off unless Q21 pulls the pin down. This is what makes 'off' the default."),
@@ -236,6 +239,25 @@ PARTS = {
             "Holds the I2C clock wire high between pulses, with the pull-ups the screen, the Feather and the "
             "sensor boards bring themselves."),
     "R52": ("I2C data pull-up", "A 10 k resistor to 3.3 V.", "The same, for the I2C data wire."),
+    "U4": ("I/O expander", "A TCA9554: a small chip that adds eight slow input/output lines over the I2C bus.",
+           "A Feather has 21 usable pins and this board uses every one. This chip is where anything more goes: "
+           "it runs the blue LED, can reset the screen, and reads whether the charger has agreed. Its other "
+           "five lines are spare, on pads, for whatever comes later."),
+    "C47": ("Expander supply capacitor", "A small ceramic capacitor.", "Steadies the I/O expander's supply."),
+    "R57": ("Driver fault line resistor", "A 1 k resistor.",
+            "Carries the motor driver's fault and stall signal to the Feather, and limits the current if the "
+            "Feather's pin is ever driven against it."),
+    "R58": ("Screen reset resistor", "A 1 k resistor.",
+            "Between the expander and the screen's reset pin, so the expander can pull it low to reset the "
+            "screen without fighting the screen's own reset chip."),
+    "R59": ("Charger-agreed sense resistor", "A 1 k resistor.",
+            "Lets the expander read the charger's \"agreed\" line, and protects that line if the firmware "
+            "ever drives it by mistake."),
+    "TP5": ("Spare line 3", "A bare pad.", "The expander's line 3, unused: solder a wire here for something new."),
+    "TP6": ("Spare line 4", "A bare pad.", "The expander's line 4, unused."),
+    "TP7": ("Spare line 5", "A bare pad.", "The expander's line 5, unused."),
+    "TP8": ("Spare line 6", "A bare pad.", "The expander's line 6, unused."),
+    "TP9": ("Spare line 7", "A bare pad.", "The expander's line 7, unused."),
     "JP4": ("Power-delivery clock link", "Two solder pads, joined as the board arrives.",
             "Joins the power-delivery chip's I2C clock pin to the bus. Cut it if that chip disturbs the bus when no charger is plugged in."),
     "JP5": ("Power-delivery data link", "Two solder pads, joined as the board arrives.",
@@ -339,8 +361,8 @@ NETS = {
     "PD_SDA": ("Power-delivery chip I2C data", "The power-delivery chip's own data pin, joined to the bus by JP5."),
     "BLEED": ("Reset drain", "Between the reset drain switch and its resistor."),
     "PWR_CYCLE": ("Power-cycle timer", "Charges slowly while the sensor-reset line is held high. When the line then goes low, this is what keeps the board switched off until it has drained."),
-    "SDA": ("I2C data", "Shared by the distance sensor, the accelerometer, the screen's touch panel and the power-delivery chip."),
-    "SCL": ("I2C clock", "Shared by the distance sensor, the accelerometer, the screen's touch panel and the power-delivery chip."),
+    "SDA": ("I2C data", "Shared by the distance sensor, the accelerometer, the screen's touch panel, the I/O expander and the power-delivery chip."),
+    "SCL": ("I2C clock", "Shared by the distance sensor, the accelerometer, the screen's touch panel, the I/O expander and the power-delivery chip."),
     "QT_OFF": ("Sensor reset", "The Feather drives this high (pin D12) to cut the sensors' power for a moment. Held high for three seconds and then driven low, it power-cycles the whole board."),
     "QT_GATE": ("Sensor power switch gate", "The control pin of the sensor power switch."),
     "QT_3V3": ("Sensor supply", "The switched 3.3 V that goes out on the QT cable."),
@@ -355,7 +377,17 @@ NETS = {
     "TFT_3VO": ("Screen's own 3.3 V", "The screen board's regulator output, used here only to hold its three mode pins high for SPI."),
     "TOUCH_INT": ("Touch interrupt", "The touch panel pulls this low when the screen is touched (pin D11)."),
     "SD_CS": ("Card-slot select", "Held high by R4 so the unused microSD slot stays off."),
-    "LED_BLU": ("Blue LED control", "High from the Feather (pin D6) lights the blue LED."),
+    "LED_BLU": ("Blue LED control", "High from the I/O expander (line 0) lights the blue LED."),
+    "DRV_DIAG": ("Driver fault and stall", "High from the motor driver when it has stalled or shut itself off; read by the Feather on pin D6."),
+    "DIAG_OUT": ("Driver fault output", "The motor driver's fault pin, before the resistor that protects it."),
+    "TFT_RST": ("Screen reset", "Low resets the screen. Normally left alone: the screen has its own reset chip."),
+    "XP_TFT_RST": ("Screen reset, at the expander", "The expander's line 1, before its resistor."),
+    "XP_PD_GOOD": ("Charger agreed, at the expander", "The expander's line 2, reading the charger's \"agreed\" line through a resistor."),
+    "XP3": ("Spare line 3", "An unused expander line, on a pad."),
+    "XP4": ("Spare line 4", "An unused expander line, on a pad."),
+    "XP5": ("Spare line 5", "An unused expander line, on a pad."),
+    "XP6": ("Spare line 6", "An unused expander line, on a pad."),
+    "XP7": ("Spare line 7", "An unused expander line, on a pad."),
     "LED_RED": ("Red LED control", "High from the Feather (the MI pin) lights the red LED."),
     "LEDW_A": ("White LED feed", "Between the white LED and its resistor."),
     "LEDW_K": ("White LED switch", "Between the white LED and the transistor that switches it."),

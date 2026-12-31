@@ -1,6 +1,6 @@
 # Firmware for the all-in-one board
 
-Board revision 2.0-S (`hardware/carrier-sideways`). The firmware side was
+Board revision 2.1-S (`hardware/carrier-sideways`). The firmware side was
 written on 12/30/26 and has **never run on a real board**. It compiles, its
 arithmetic is tested on a computer, and the dashboard screen has been looked at
 on made-up data. Everything else in this file is to be proved on the bench, in
@@ -71,10 +71,30 @@ the Feather. Checked against the FeatherS3[D]'s pinout card on 12/30/26.
 | D11 | 11 | 7 | touch interrupt | touch interrupt |
 | D10 | 10 | 3 | screen D/C | screen D/C |
 | D9 | 9 | 1 | screen select | **remote receiver** (input) |
-| D6 | 6 | 38 | screen reset | **blue LED** |
+| D6 | 6 | 38 | screen reset | **the motor driver's fault and stall line** (input; high = it has shut off) |
 | D5 | 5 | 33 | unused | **LIMIT_B** (low = pressed) |
 | SCL / SDA | 4 / 3 | 9 / 8 | I2C | I2C |
 | 3rd pin of the long row | 3.3 V (not a pin) | 0 | – | **screen select** |
+
+A Feather brings 21 usable pins to its headers and the board uses every one.
+Since rev 2.1-S anything more goes on an **I/O expander** (a TCA9554 at I2C
+address 0x20, `xp...` in the carrier tab): eight slow lines.
+
+| Line | Use |
+|---|---|
+| 0 | the blue LED, high = on |
+| 1 | the screen's reset: low resets it. The firmware leaves it an input, which leaves the screen to its own reset chip. Nothing drives it yet. |
+| 2 | reads the charger's "agreed" line, low = agreed |
+| 3 to 7 | spare, on the pads marked IO 3 4 5 6 7 |
+
+Every line wakes as an input pulled weakly high. Only `loop()` talks to the
+chip; a write that finds the bus busy is tried again on the next pass, so the
+blue LED can lag by a moment. The chip is on the board's own 3.3 V, so a
+sensor restart doesn't touch it and it keeps its lines through sleep.
+
+The FeatherS3[D] also has a second QT socket of its own on two pins that are
+not on its headers (GPIO 15 and 16, with 3.3 V it can switch by GPIO 39): a
+separate I2C bus the board doesn't use. Nothing is written for it.
 
 On the FeatherS3[D], GPIO 0 is also the BOOT button, so "hold BOOT at power-on
 for the WiFi setup portal" is read once, first thing, before the pin becomes
@@ -85,7 +105,7 @@ the screen's select line.
 | LED | Meaning |
 |---|---|
 | White | The camera's shutter contact. Wired to it; the firmware does nothing. |
-| Blue | The motor is turning. It also winks once for a remote button that was understood and twice for one that was not, and stays on through the start-up checks. |
+| Blue (on the expander) | The motor is turning. It also winks once for a remote button that was understood and twice for one that was not, and stays on through the start-up checks. |
 | Red, on steadily | A move was stopped by a limit switch or a driver fault. STOP clears it. |
 | Red, blinking | Count the blinks: **1** motor supply too low, **2** motor driver (not answering, a fault, or its enable or direction line), **3** both limit switches read pressed, **4** the distance sensor or the touch panel isn't answering, **5** the remote receiver's line is stuck, **6** the Feather wasn't recognised. |
 | The Feather's own LED | Green all well, amber a warning, red a fault. It is inside the case; it is for the bench. |
@@ -107,7 +127,8 @@ supply voltage · motor driver answering and took its settings · driver enable
 line (reads back off when told off; says so if the RUN link is open) ·
 direction line reaches the driver (flipped and read back) · limit switches
 (both pressed at once is a fault) · remote receiver's line at rest · driver
-health (over-temperature, shorted winding, charge pump).
+health (over-temperature, shorted winding, charge pump, or its fault line
+up) · the I/O expander answering, and what the charger's line says.
 
 The motor is refused, with the reason in plain words, when: the driver isn't
 answering or didn't take its settings, the supply is under 8 V, the driver
@@ -121,7 +142,7 @@ travel is pressed.
   between. Changing Step changes Shots and the other way round.
 - **Microstepping** full to 1/256 (the MJKZZ stops at 1/128). **Power** and
   **Idle** are RMS current in 50 mA notches: Power from 125 to 1350 mA (the
-  board's ceiling), Idle from 0 up to whatever Power is set to. **Pitch**, **steps per turn**, **backlash** (in 1/128
+  board's ceiling, and about what the driver chip can hold without overheating; the MJKZZ counts peak current, so its 1.25 A is 880 mA here), Idle from 0 up to whatever Power is set to. **Pitch**, **steps per turn**, **backlash** (in 1/128
   steps, as the MJKZZ counts it; taken up on every change of direction).
 - **Wait, Snap, Hold, T.Out** as on its TIME menu. For each picture: move,
   Wait, hold the shutter contact for Snap, stay still for Hold, move on.
@@ -224,7 +245,7 @@ the device's RAIL screen (top, two taps).
   Feather, the screen, the touch panel, the sensors and the motor driver's
   logic all start from cold, about five seconds in all. The charger side
   stays up; only the power button does that. If the power never goes (this
-  circuit is still paper only), the firmware restarts the ordinary way two
+  circuit has been simulated but not built), the firmware restarts the ordinary way two
   seconds later and the diagnostics screen shows "PWR-CYCLE FAILED".
 - **Sleep.** Motor off, shutter open, distance sensor's laser off, screen and
   backlight off, WiFi off, then the chip's deep sleep. **Touch the screen** to
@@ -253,7 +274,11 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
    "off, as asked": the firmware can't tell that the RUN link is open until it
    asks the driver on, which it first does at a move (step 5, where that check
    should turn to a warning that says the link is open). If the picture is
-   unstable, lower the SPI clock before suspecting the board.
+   unstable, lower the SPI clock before suspecting the board. The blue LED
+   should be lit through the checks and go out after them: it is driven
+   through the I/O expander, so that also proves the expander. "Driver health"
+   should say "no faults"; if it says the fault line is up while the driver's
+   status shows nothing, look at the line itself (the D6 position, R57).
 3. **Supply and charger:** the RAIL panel should show about 15 V and what the
    charger offered. Try a charger with no 15 V: it should step down to 12 or
    9 V by itself (what the charger chip does there is not in its datasheet).
@@ -279,6 +304,17 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
     that the backlight stays dark while it listens after an infrared wake.
 
 ## Not done yet
+
+- **Stall detection.** The driver's fault and stall line is wired and read
+  (rev 2.1-S): the motor stops within two step pulses of the driver shutting
+  itself off for heat or a shorted winding. Telling a *stall* from it (the
+  driver's StallGuard) needs a threshold tuned on the real rail at the speeds
+  it is used at, and isn't set up; at stacking speeds it may not work at all.
+- **Resetting the screen by itself.** The expander's line 1 can do it. Nothing
+  uses it yet: the screen would have to be set up again afterwards, and that
+  has no way of being tried without a board.
+- **A second I2C bus** on the FeatherS3[D]'s own QT socket, for add-on sensors
+  (a BME680, say) that should not share the bus the instrument depends on.
 
 - **Waiting for the rig to be still, live.** "Wait comes from the vibration
   monitor" uses the settle time measured on earlier stacks. It does not watch

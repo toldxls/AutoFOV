@@ -184,6 +184,12 @@ def shapes_for(ref, footprint, value, pads):
         for _, x, y in pads:
             out += lead("x", y, math.copysign(0.8, x), math.copysign(1.42, x), 0.4, 0.45)
         return out
+    if footprint.startswith("TSSOP-16"):                 # the I/O expander: leads down both long sides
+        out = [bx(-2.2, -2.5, 2.2, 2.5, 0.1, 1.0, EPOXY, GLOSS), pin1(-1.6, -2.0, 1.1, 0.18),
+               printing(0.0, 0.2, 1.12, 3.2, 1.0, "TCA9554", 90)]
+        for _, x, y in pads:
+            out += lead("x", y, math.copysign(2.2, x), math.copysign(3.2, x), 0.25, 0.5, 0.15)
+        return out
     if footprint == "SOT-583-8":
         out = [bx(-0.6, -1.05, 0.6, 1.05, 0.06, 0.55, EPOXY, GLOSS), pin1(-0.33, -0.78, 0.61, 0.09)]
         for _, x, y in pads:
