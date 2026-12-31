@@ -91,6 +91,40 @@ if [ -f "$BIN" ]; then
     elif [ "$PCT" -ge 90 ]; then
         echo "${YEL}WARNING: binary is at ${PCT}% of the OTA slot — headroom is getting thin.${RST}"
     fi
+
+    # Fast-update gate. The device receives an update into PSRAM first and
+    # writes it to flash afterwards, which is what stops the old 30-second
+    # stall. It only does that when the image, plus a reserve it keeps free
+    # (OTA_PSRAM_MARGIN in the wifi tab), fits in the PSRAM that is free; if
+    # not it quietly falls back to writing as it receives. Nothing on the
+    # device says so, which is how v12.7.81 lost the fast path unnoticed, so
+    # it is checked here, for the Feather with the least PSRAM (2 MB).
+    #
+    # PSRAM_HELD_KB is what the firmware holds from start-up on that Feather:
+    # six screen sprites (94 KB), the vibration ring and history (64 KB) and
+    # the distance sensor's rings (about 14 KB), rounded up to cover the heap's
+    # own bookkeeping. It is worked out from the code, not measured: if the
+    # dashboard's Memory screen shows a different free PSRAM figure when the
+    # device is idle on its main screen, put (2048 - that figure in KB) here.
+    # Anything new that takes PSRAM for good has to be added to it.
+    PSRAM_TOTAL=$(( 2048 * 1024 ))
+    PSRAM_HELD_KB=190
+    OTA_MARGIN_KB=$(sed -n 's/.*OTA_PSRAM_MARGIN *= *\([0-9][0-9]*\) *\* *1024.*/\1/p' AutoFOV_V12_wifi.ino | head -1)
+    if [ -n "$OTA_MARGIN_KB" ]; then
+        FAST_MAX=$(( PSRAM_TOTAL - PSRAM_HELD_KB * 1024 - OTA_MARGIN_KB * 1024 - 1024 ))   # 1 KB for the upload's own wrapping
+        FAST_SPARE_KB=$(( (FAST_MAX - BIN_SIZE) / 1024 ))
+        if [ "$BIN_SIZE" -gt "$FAST_MAX" ]; then
+            echo "${RED}WARNING: this image no longer fits the fast update path on the 2 MB Feather (over by $(( -FAST_SPARE_KB )) KB).${RST}"
+            echo "         Updates will still work, by the slower path that can stall. Shrink the image, or free PSRAM"
+            echo "         held from start-up (see the PSRAM note in CLAUDE.md), to get the fast path back."
+        elif [ "$FAST_SPARE_KB" -lt 40 ]; then
+            echo "${YEL}WARNING: only ${FAST_SPARE_KB} KB left before updates stop fitting the fast path on the 2 MB Feather.${RST}"
+        else
+            echo "fast update: fits on the 2 MB Feather with about ${FAST_SPARE_KB} KB to spare"
+        fi
+    else
+        echo "${YEL}WARNING: couldn't read OTA_PSRAM_MARGIN from AutoFOV_V12_wifi.ino — the fast-update check was skipped.${RST}"
+    fi
 fi
 if [ -n "$VERSION" ] && [ -f "$BIN" ]; then
     VERSIONED="$BUILD_DIR/AutoFOV_V12_${VERSION}.bin"

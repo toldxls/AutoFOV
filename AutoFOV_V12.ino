@@ -434,6 +434,19 @@ public:
   }
   ~PSRAMCanvas16() { free(_buf); }
 
+  // For a canvas that is only wanted while one screen is open (the vibration
+  // plot): take it from PSRAM or not at all, and give it back afterwards. No
+  // fall-back to internal RAM here: that is what WiFi runs on, and 48 KB of it
+  // must never go to a picture. With no buffer every draw call does nothing.
+  bool beginPsramOnly() {
+    if (_buf) return true;
+    size_t bytes = (size_t)_width * _height * 2;
+    _buf = (uint16_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (_buf) memset(_buf, 0, bytes);
+    return _buf != nullptr;
+  }
+  void end() { free(_buf); _buf = nullptr; }
+
   // Required virtual (per-pixel write)
   void drawPixel(int16_t x, int16_t y, uint16_t color) override {
     if (!_buf || (unsigned)x >= (unsigned)_width || (unsigned)y >= (unsigned)_height) return;
@@ -597,8 +610,9 @@ static float vibBaseV[VIB_FFT_BINS] = { 0 };
 static float vibBaseH[VIB_FFT_BINS] = { 0 };
 static bool  vibBasePrimed = false;
 
-// PSRAM-backed buffers, allocated by vibBegin(). vibRaw: AC accel ring (LSB,
-// gravity removed). vibWF: waterfall RGB565 image, owned by the UI thread.
+// PSRAM-backed buffers. vibRaw: AC accel ring (LSB, gravity removed), allocated
+// by vibBegin(). vibWF: the SPECTRUM screen's waterfall image, owned by the UI
+// thread and only held while that screen is open (see vibViewOpen).
 int16_t  *vibRaw = nullptr;
 uint16_t *vibWF  = nullptr;
 volatile uint32_t vibRawHead = 0;   // next write index into vibRaw (vibTask only)
@@ -606,6 +620,8 @@ bool vibReady = false;              // true once vibBegin() allocations succeede
 
 // Off-screen canvas for the spectrum plot — drawn by the UI thread then blitted
 // in one shot (mirrors the six sprites above) to keep the plot flicker-free.
+// Unlike those six it is not allocated at start-up: only while one of the
+// vibration screens is open (see vibViewOpen).
 PSRAMCanvas16 vibPlotSprite(232, 104);
 
 // ─── V12 Phase 2: settle-time analysis ──────────────────────────────────────
@@ -3324,6 +3340,38 @@ static uint16_t vibHeatColor(float frac) {
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
+// The vibration screens' two picture buffers: the plot canvas (48 KB), which
+// SPECTRUM, SETTLE TIME and SIGNATURES all draw into, and the waterfall image
+// (60 KB), which is SPECTRUM's alone. They are only drawn into while one of
+// those screens is showing, so they are only held then. Held from start-up, as
+// they were until v12.7.82, they took 108 KB of the Feather's 2 MB of PSRAM
+// for good, and a firmware update is only buffered there (the fast way, with
+// no stall) when the whole image fits in what is free.
+//
+// vibViewOpen() is called by each of those screens whenever it draws, and
+// costs nothing once the buffers are there. loop() calls vibViewTidy() every
+// pass to give back whatever the screen now showing does not use. PSRAM or
+// nothing: with PSRAM full (an update on its way in) the screen shows its
+// numbers without a plot. Nothing is taken while the screen is asleep.
+// All of this runs on the UI's own task (loop, Core 1).
+static bool vibViewOpen(bool waterfall) {
+  if (isScreenSleep) return vibPlotSprite.allocated();
+  const bool plot = vibPlotSprite.beginPsramOnly();
+  if (waterfall && !vibWF) {
+    const size_t bytes = (size_t)VIB_WF_W * VIB_WF_H * sizeof(uint16_t);
+    vibWF = (uint16_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (vibWF) memset(vibWF, 0, bytes);                  // it starts empty and fills as the screen runs
+  }
+  return plot;
+}
+static void vibViewTidy() {
+  if (!vibPlotSprite.allocated() && !vibWF) return;
+  const bool spectrum = !isScreenSleep && currentMode == VIB_SPECTRUM;
+  const bool anyVib   = spectrum || (!isScreenSleep && (currentMode == VIB_SETTLE || currentMode == VIB_SIGNATURES));
+  if (!spectrum && vibWF) { heap_caps_free(vibWF); vibWF = nullptr; }
+  if (!anyVib) vibPlotSprite.end();
+}
+
 void drawVibHomeUI() {
   tft.fillScreen(THEME_BG);
   drawLeftBoxedText("VIBRATION", 5, 5, COLOR_TEAL);
@@ -3472,6 +3520,7 @@ void refreshVibSpectrumValues(bool force) {
   // ── Spectrum plot — drawn into vibPlotSprite, blitted in one shot ──
   const int pL = 2, pR = 230, pT = 2, pB = 86;
   const int plotW = pR - pL, plotH = pB - pT;
+  const bool havePlot = vibViewOpen(true);               // the plot canvas and the waterfall, held only while this screen shows
   vibPlotSprite.fillScreen(THEME_BG);
   vibPlotSprite.drawFastVLine(pL, pT, plotH, themedText(COLOR_DARKGREY));
   vibPlotSprite.drawFastHLine(pL, pB, plotW, themedText(COLOR_DARKGREY));
@@ -3530,7 +3579,7 @@ void refreshVibSpectrumValues(bool force) {
     vibPlotSprite.setTextColor(0xF81F);
     vibPlotSprite.setCursor(pR - 44, pT + 1); vibPlotSprite.print("H");
   }
-  tft.drawRGBBitmap(VIB_PLOT_X, VIB_PLOT_Y, vibPlotSprite.getBuffer(), 232, 104);
+  if (havePlot) tft.drawRGBBitmap(VIB_PLOT_X, VIB_PLOT_Y, vibPlotSprite.getBuffer(), 232, 104);
 
   // ── Waterfall — scroll down one row on a new frame, then blit ──
   // Color is mapped through sqrt(frac) so moderate-energy rows still register
@@ -3670,6 +3719,7 @@ void refreshVibSettleValues(bool force) {
   // ── Decay-envelope plot (vibPlotSprite → one blit) ──
   const int pL = 4, pR = 228, pT = 4, pB = 86;
   const int plotW = pR - pL, plotH = pB - pT;
+  const bool havePlot = vibViewOpen(false);              // the plot canvas, held only while a vibration screen shows
   vibPlotSprite.fillScreen(THEME_BG);
   vibPlotSprite.drawFastVLine(pL, pT, plotH, themedText(COLOR_DARKGREY));
   vibPlotSprite.drawFastHLine(pL, pB, plotW, themedText(COLOR_DARKGREY));
@@ -3693,7 +3743,7 @@ void refreshVibSettleValues(bool force) {
            (int)(VIB_SETTLE_BLOCKS * VIB_BLOCK * 1000.0f / VIB_SAMPLE_RATE));
   vibPlotSprite.setCursor(pL, pB + 5); vibPlotSprite.print(tb);
   vibPlotSprite.setCursor(pR - 4 * 6, pB + 5); vibPlotSprite.print("SNAP");
-  tft.drawRGBBitmap(4, 142, vibPlotSprite.getBuffer(), 232, 104);
+  if (havePlot) tft.drawRGBBitmap(4, 142, vibPlotSprite.getBuffer(), 232, 104);
 }
 
 void handleVibSettleTouch(TS_Point p) {
@@ -3961,6 +4011,7 @@ void refreshVibSignaturesValues(bool force) {
   if (newFrame || force) {
     const int pL = 4, pR = 228, pT = 4, pB = 80;
     const int plotW = pR - pL, plotH = pB - pT;
+    const bool havePlot = vibViewOpen(false);            // the plot canvas, held only while a vibration screen shows
     vibPlotSprite.fillScreen(THEME_BG);
     vibPlotSprite.drawFastVLine(pL, pT, plotH, themedText(COLOR_DARKGREY));
     vibPlotSprite.drawFastHLine(pL, pB, plotW, themedText(COLOR_DARKGREY));
@@ -4005,7 +4056,7 @@ void refreshVibSignaturesValues(bool force) {
       vibPlotSprite.setTextColor(themedText(COLOR_DARKGREY));
     }
     vibPlotSprite.setCursor(pL, 92); vibPlotSprite.print(st);
-    tft.drawRGBBitmap(4, 150, vibPlotSprite.getBuffer(), 232, 104);
+    if (havePlot) tft.drawRGBBitmap(4, 150, vibPlotSprite.getBuffer(), 232, 104);
   }
 }
 
@@ -5450,13 +5501,11 @@ static void imuSetup() {
 // once PSRAM is up and before vibTask is created.
 void vibBegin() {
   size_t rawBytes = (size_t)VIB_RAW_LEN * sizeof(int16_t);
-  size_t wfBytes  = (size_t)VIB_WF_W * VIB_WF_H * sizeof(uint16_t);
   vibRaw = (int16_t*)ps_malloc(rawBytes);
   if (!vibRaw) vibRaw = (int16_t*)malloc(rawBytes);
-  vibWF = (uint16_t*)ps_malloc(wfBytes);
-  if (!vibWF) vibWF = (uint16_t*)malloc(wfBytes);
   if (vibRaw) memset(vibRaw, 0, rawBytes);
-  if (vibWF)  memset(vibWF, 0, wfBytes);
+  // (The waterfall image used to be allocated here too. It belongs to one
+  // screen, so that screen takes it when it opens: vibViewOpen.)
 
   // V12.6: deep-history buffers (~36 KB). Failure disables the history
   // feature only (vibHistReady false → vibTask skips recording, /vibhist
@@ -5479,11 +5528,10 @@ void vibBegin() {
   for (int n = 0; n < VIB_FFT_SIZE; n++)
     vibHann[n] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * n / (VIB_FFT_SIZE - 1)));
 
-  vibReady = (vibRaw != nullptr && vibWF != nullptr);
+  vibReady = (vibRaw != nullptr);
   if (!vibReady) allocFailCount.fetch_add(1, std::memory_order_relaxed);   // #5 vib buffers
-  Serial.printf("[vib] vibBegin: raw=%s waterfall=%s hist=%s\n",
-                vibRaw ? "ok" : "FAIL", vibWF ? "ok" : "FAIL",
-                vibHistReady ? "ok" : "FAIL");
+  Serial.printf("[vib] vibBegin: raw=%s hist=%s\n",
+                vibRaw ? "ok" : "FAIL", vibHistReady ? "ok" : "FAIL");
 }
 
 // ── Phase 2 settle-time DSP helpers (all run inside vibTask, Core 0) ──
@@ -6443,7 +6491,7 @@ void setup() {
   // (Constructor is a no-op — see PSRAMCanvas16::begin() comment.)
   fovSprite.begin(); distSprite.begin(); menuSprite.begin();
   barSprite.begin(); valSprite.begin();  objSprite.begin();
-  vibPlotSprite.begin();   // V12: vibration spectrum plot canvas
+  // (vibPlotSprite is not started here: it is taken when a vibration screen opens.)
 
   if (psramFound()) {
     Serial.printf("[PSRAM] Found: %u KB total, %u KB free\n",
@@ -7805,6 +7853,10 @@ void loop() {
     refreshWifiInfoValues();
     lastWifiInfoUpdate = millis();
   }
+
+  // The vibration screens' picture buffers go back once the screen that uses
+  // them is no longer showing (see vibViewOpen).
+  vibViewTidy();
 
   // V12: live refresh for VIB_SPECTRUM (~7 Hz). The readout updates every call;
   // the spectrum plot + waterfall are only redrawn when vibTask publishes a new
