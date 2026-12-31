@@ -92,13 +92,17 @@ version = f'{VERSION_MAJOR}.{VERSION_MINOR}.{patch}'
 # Source metrics — counted across the project's hand-written files so the
 # About screen reports an accurate, build-fresh figure.  web_ui.h is the
 # generated artifact (would double-count index.html) and is excluded.
-SOURCE_FILES = [
-    'AutoFOV_V12.ino', 'AutoFOV_V12_wifi.ino', 'build_opt.h',
-    'data/index.html', 'data/FreeSans7pt7b.h',
-    'tools/build.sh', 'tools/drift-check.sh',
-    'tools/flash_firmware_only.sh', 'tools/release.sh',
-    'tools/embed_html.py',
-]
+# The firmware's own files come from FIRMWARE_PATHS, so a new tab or header is
+# counted from the day it joins that list. (A fixed list here went stale: the
+# board and RM4 tabs were missing from the count for their first three
+# releases.) The partition table is in that list but isn't source. The tools
+# are every script and test in tools/ that was written by hand;
+# broadlink_vectors.h is generated, so it's left out.
+SOURCE_FILES = [p for p in FIRMWARE_PATHS.split() if not p.endswith('.csv')]
+SOURCE_FILES += sorted(
+    'tools/' + name for name in os.listdir(os.path.join(root, 'tools'))
+    if name.endswith(('.sh', '.py', '.cpp'))
+)
 sloc  = 0
 sbytes = 0
 for rel in SOURCE_FILES:

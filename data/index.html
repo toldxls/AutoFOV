@@ -1547,19 +1547,19 @@
                             color:#cfe7df; cursor:pointer;">
                     <div style="color:#f5b400; font-weight:bold; font-size:11px;">HEAP &mdash; the ESP32's internal RAM</div>
                     The fast on-chip memory the WiFi stack, web server, and every task allocate from.
-                    <b>used</b> = taken right now; <b>free</b> = available now / total. <b>low</b> (the
+                    <b>used</b> = taken right now; <b>free</b> = available now; the total is beside the heading. <b>low</b> (the
                     white tick) is the <b>lowest free ever seen since boot</b> &mdash; the number that
-                    matters. If it ever nears ~40K, big requests (a dashboard load, an OTA) start
-                    failing; above ~100K is comfortable. It only ratchets down; a reboot resets it.<br><br>
-                    <div style="color:#b77cff; font-weight:bold; font-size:11px;">PSRAM &mdash; external 2 MB RAM</div>
-                    Slower add-on memory for bulky buffers. <b>spr</b> = the seven off-screen sprite
-                    framebuffers the TFT is drawn through (flicker-free rendering). The thin blue slice
+                    matters. If it ever nears ~40 KB, big requests (a dashboard load, an OTA) start
+                    failing; above ~100 KB is comfortable. It only ratchets down; a reboot resets it.<br><br>
+                    <div style="color:#b77cff; font-weight:bold; font-size:11px;">PSRAM &mdash; the add-on RAM</div>
+                    Slower memory for bulky buffers: 2 MB or 8 MB, depending on the Feather. <b>spr</b> = the
+                    off-screen sprite framebuffers the TFT is drawn through (flicker-free rendering). The thin blue slice
                     is everything else parked here: vibration history, TOF logs, the OTA receive
                     buffer while an upload is in flight. <b>free</b> = available / total. Running low
                     here is harmless to WiFi &mdash; only the features that use it would be affected.<br><br>
                     <div style="color:#4a90c4; font-weight:bold; font-size:11px;">PARTITION &mdash; the two firmware slots</div>
                     Flash holds two equal copies of the firmware area. The bar marked <b>run</b> is the
-                    one executing now and shows how much of its 1856K the firmware fills. <b>standby</b>
+                    one executing now and shows how much of it the firmware fills. <b>standby</b>
                     is empty space an OTA writes into; the bootloader then flips to it, and the old
                     slot becomes the rollback image. <b>Flash</b> below repeats the running slot's
                     used / capacity &mdash; the headroom left for new features.<br><br>
@@ -1582,7 +1582,7 @@
                 <div class="gfx-btn btn-close-x" onclick="goBack('screen-settings')">X</div>
 
                 <!-- Heap bar -->
-                <div style="position:absolute; left:17px; top:40px; font-size:9px; color:#666;">HEAP</div>
+                <div style="position:absolute; left:17px; top:40px; font-size:9px; color:#666;">HEAP <span id="ml-total"></span></div>
                 <div style="position:absolute; left:15px; top:50px; width:210px; height:14px;">
                     <div style="position:absolute; inset:0; border-radius:3px; border:1px solid #444; overflow:hidden;">
                         <div style="position:absolute; inset:0; background:#004800;"></div>
@@ -1590,21 +1590,22 @@
                     </div>
                     <div id="mem-bar-low-tick" style="position:absolute; top:-3px; width:2px; height:20px; background:#fff; left:0%; display:none;"></div>
                 </div>
-                <!-- Heap legend: used | lowest | free/total -->
-                <div style="position:absolute; left:15px; top:68px; width:210px; display:flex; justify-content:space-between; align-items:center; font-size:10px;">
+                <!-- Heap legend: used | lowest | free. The total sits beside the HEAP heading:
+                     with "KB" spelled out, three figures and a total do not fit on one row. -->
+                <div style="position:absolute; left:15px; top:68px; width:210px; display:flex; justify-content:space-between; align-items:center; font-size:10px; white-space:nowrap;">
                     <span>
                         <span style="display:inline-block; width:8px; height:8px; background:#FD8000; vertical-align:middle; margin-right:3px;"></span>
-                        <span id="ml-used" style="color:#FD8000; vertical-align:middle;">—K</span>
+                        <span id="ml-used" style="color:#FD8000; vertical-align:middle;">— KB</span>
                         <span style="color:#555; font-size:9px; vertical-align:middle;"> used</span>
                     </span>
                     <span>
                         <span style="display:inline-block; width:2px; height:10px; background:#ccc; vertical-align:middle; margin-right:3px;"></span>
-                        <span id="ml-low" style="color:#ccc; vertical-align:middle;">—K</span>
+                        <span id="ml-low" style="color:#ccc; vertical-align:middle;">— KB</span>
                         <span style="color:#555; font-size:9px; vertical-align:middle;"> low</span>
                     </span>
                     <span>
                         <span style="display:inline-block; width:8px; height:8px; background:#007500; vertical-align:middle; margin-right:3px;"></span>
-                        <span id="ml-free" style="color:#007500; vertical-align:middle;">—K/—K</span>
+                        <span id="ml-free" style="color:#007500; vertical-align:middle;">— KB</span>
                         <span style="color:#555; font-size:9px; vertical-align:middle;"> free</span>
                     </span>
                 </div>
@@ -1622,12 +1623,12 @@
                     <div style="position:absolute; left:15px; top:120px; width:210px; display:flex; justify-content:space-between; align-items:center; font-size:10px;">
                         <span>
                             <span style="display:inline-block; width:8px; height:8px; background:#6611CC; vertical-align:middle; margin-right:3px;"></span>
-                            <span id="ml-spr" style="color:#9966FF; vertical-align:middle;">—K</span>
+                            <span id="ml-spr" style="color:#9966FF; vertical-align:middle;">— KB</span>
                             <span style="color:#555; font-size:9px; vertical-align:middle;"> spr</span>
                         </span>
                         <span>
                             <span style="display:inline-block; width:8px; height:8px; background:#007878; vertical-align:middle; margin-right:3px;"></span>
-                            <span id="ml-pfree" style="color:#00BCBC; vertical-align:middle;">—K/—K free</span>
+                            <span id="ml-pfree" style="color:#00BCBC; vertical-align:middle;">— / — KB free</span>
                         </span>
                     </div>
                 </div>
@@ -1639,21 +1640,21 @@
                 <div id="mem-part-section">
                     <div style="position:absolute; left:17px; top:136px; font-size:9px; color:#666;">PARTITION</div>
                     <!-- APP0 -->
-                    <div style="position:absolute; left:15px; top:148px; width:120px; height:12px;">
+                    <div style="position:absolute; left:15px; top:148px; width:93px; height:12px;">
                         <div style="position:absolute; inset:0; border-radius:3px; border:1px solid #444; overflow:hidden;">
                             <div style="position:absolute; inset:0; background:#1a2a44;"></div>
                             <div id="mem-part0-bar-used" style="position:absolute; top:0; left:0; bottom:0; background:#4a90c4; width:0%;"></div>
                         </div>
                     </div>
-                    <div id="ml-part0" style="position:absolute; left:140px; top:150px; font-size:9px; color:#7eb8e0; white-space:nowrap;">APP0 —K</div>
+                    <div id="ml-part0" style="position:absolute; left:113px; top:150px; font-size:9px; color:#7eb8e0; white-space:nowrap;">APP0 — KB</div>
                     <!-- APP1 -->
-                    <div style="position:absolute; left:15px; top:164px; width:120px; height:12px;">
+                    <div style="position:absolute; left:15px; top:164px; width:93px; height:12px;">
                         <div style="position:absolute; inset:0; border-radius:3px; border:1px solid #444; overflow:hidden;">
                             <div style="position:absolute; inset:0; background:#1a2a44;"></div>
                             <div id="mem-part1-bar-used" style="position:absolute; top:0; left:0; bottom:0; background:#4a90c4; width:0%;"></div>
                         </div>
                     </div>
-                    <div id="ml-part1" style="position:absolute; left:140px; top:166px; font-size:9px; color:#7eb8e0; white-space:nowrap;">APP1 —K</div>
+                    <div id="ml-part1" style="position:absolute; left:113px; top:166px; font-size:9px; color:#7eb8e0; white-space:nowrap;">APP1 — KB</div>
                 </div>
 
                 <!-- Separator -->
@@ -1670,9 +1671,9 @@
                 <div class="gfx-text" style="left:15px; top:240px; color:var(--text-disabled);">Source:</div>
                 <div id="mem-source" class="gfx-text" style="right:15px; top:240px; color:var(--text-disabled);">—</div>
                 <div class="gfx-text" style="left:15px; top:256px; color:var(--text-disabled);"
-                     title="Firmware used / running app-slot capacity. The matching 1.8 MB slot isn't counted — it holds the OTA rollback image (see the partition bars above).">Flash:</div>
+                     title="Firmware used / running app-slot capacity. The matching second slot isn't counted — it holds the OTA rollback image (see the partition bars above).">Flash:</div>
                 <div id="mem-flash" class="gfx-text" style="right:15px; top:256px; color:var(--text-disabled);"
-                     title="Firmware used / running app-slot capacity. The matching 1.8 MB slot isn't counted — it holds the OTA rollback image (see the partition bars above).">—</div>
+                     title="Firmware used / running app-slot capacity. The matching second slot isn't counted — it holds the OTA rollback image (see the partition bars above).">—</div>
                 <div class="gfx-text" style="left:15px; top:272px; color:var(--text-disabled);">Die temp:</div>
                 <div id="mem-die" class="gfx-text" style="right:15px; top:272px; color:var(--accent-cyan);">—</div>
             </div>
@@ -10554,6 +10555,13 @@
     // ─────────────────────────────────────────────────────────────────────────
     // MEMORY SCREEN REFRESH
     // ─────────────────────────────────────────────────────────────────────────
+    // A size in KB the way it's written everywhere on this screen and on DIAG:
+    // "137 KB", or "1,644 / 1,856 KB" for used-of-total. The device's own
+    // screen keeps the short "137K" because it has no room for more.
+    function kbText(kb, ofKb) {
+        const n = (v) => Number(v || 0).toLocaleString('en-US');
+        return ofKb === undefined ? n(kb) + ' KB' : n(kb) + ' / ' + n(ofKb) + ' KB';
+    }
     function updateMemoryUI() {
         const g = (id) => document.getElementById(id);
 
@@ -10569,9 +10577,10 @@
                 tick.style.left    = (pLow * 100).toFixed(1) + '%';
                 tick.style.display = (lowKB < (state.freeHeap || 0)) ? '' : 'none';
             }
-            if (g('ml-used')) g('ml-used').textContent = usedKB + 'K';
-            if (g('ml-low'))  g('ml-low').textContent  = lowKB  + 'K';
-            if (g('ml-free')) g('ml-free').textContent = (state.freeHeap || 0) + 'K/' + state.totalHeap + 'K';
+            if (g('ml-used')) g('ml-used').textContent = kbText(usedKB);
+            if (g('ml-low'))  g('ml-low').textContent  = kbText(lowKB);
+            if (g('ml-free')) g('ml-free').textContent = kbText(state.freeHeap || 0);
+            if (g('ml-total')) g('ml-total').textContent = '· ' + kbText(state.totalHeap);
         }
 
         // PSRAM bar + legend
@@ -10584,8 +10593,8 @@
             const pPsSpr   = Math.min(sprKB, psUsedKB) / state.psramTotal;
             if (g('mem-psram-bar-used'))    g('mem-psram-bar-used').style.width    = (pPsUsed * 100).toFixed(1) + '%';
             if (g('mem-psram-bar-sprites')) g('mem-psram-bar-sprites').style.width = (pPsSpr  * 100).toFixed(1) + '%';
-            if (g('ml-spr'))   g('ml-spr').textContent   = sprKB + 'K';
-            if (g('ml-pfree')) g('ml-pfree').textContent = (state.psramFree || 0) + 'K/' + state.psramTotal + 'K free';
+            if (g('ml-spr'))   g('ml-spr').textContent   = kbText(sprKB);
+            if (g('ml-pfree')) g('ml-pfree').textContent = kbText(state.psramFree || 0, state.psramTotal) + ' free';
         }
 
         // PARTITION — dual-OTA layout.  Both app slots are equal (partKB each);
@@ -10603,15 +10612,15 @@
             // Active slot fills with sketch usage; inactive slot stays empty.
             if (g('mem-part0-bar-used')) g('mem-part0-bar-used').style.width = (run0 ? pUsed * 100 : 0).toFixed(1) + '%';
             if (g('mem-part1-bar-used')) g('mem-part1-bar-used').style.width = (run0 ? 0 : pUsed * 100).toFixed(1) + '%';
-            // Shorter than "X K / Y K run" / "Y K free" so the line fits in
-            // the ~100 px of label gutter to the right of the bar.  The slash
-            // form ("used/slot") matches how the HEAP and PSRAM legends read.
+            // The bars are 93 px wide so that "APP1 1,644 / 1,856 KB run" fits
+            // in the gutter to their right.  The slash form ("used / slot")
+            // matches how the HEAP and PSRAM legends read.
             // "standby" — not "free" — because the inactive slot isn't blank:
             // dual-OTA keeps the previous firmware there as the rollback /
             // next-OTA-write target.
             const label = (active, slotKB) => active
-                ? `${sk}K/${slotKB}K run`
-                : `${slotKB}K standby`;
+                ? kbText(sk, slotKB) + ' run'
+                : kbText(slotKB) + ' standby';
             if (g('ml-part0')) {
                 g('ml-part0').textContent = 'APP0 ' + label(run0, partKB);
                 g('ml-part0').style.color = run0 ? '#7eb8e0' : '#5a7a90';
@@ -10639,7 +10648,7 @@
             // is always fresh — no stale fallback string.
             const sl = state.sourceLines, sk = state.sourceKB;
             g('mem-source').innerText = (sl && sk)
-                ? sl.toLocaleString() + ' ln / ~' + sk + ' KB'
+                ? sl.toLocaleString() + ' ln / ~' + kbText(sk)
                 : '—';
         }
         if (g('mem-flash')) {
@@ -10649,7 +10658,7 @@
             // bars above already show both OTA slots.
             const sk = state.sketchKB, cap = state.partKB;
             g('mem-flash').innerText = (sk !== null && cap)
-                ? sk + 'K/' + cap + 'K'
+                ? kbText(sk, cap)
                 : '—';
         }
         // Die temp — color-coded against the SoC's 110 °C junction limit so a
@@ -10705,15 +10714,15 @@
         }
         if (g('diag-uptime')) g('diag-uptime').innerText = diagFmtUptime(s.uptimeSec) +
                               '  (boot #' + (s.bootCount || 0) + ')';
-        if (g('diag-heap')) g('diag-heap').innerText = (s.freeHeap || 0) + 'K / ' + (s.minHeap || 0) + 'K';
+        if (g('diag-heap')) g('diag-heap').innerText = kbText(s.freeHeap, s.minHeap || 0);
         // Min free task stack (bytes) / worst heap fragmentation (KB). Low stack
         // = overflow risk (amber < 1KB, red < 512B).
         if (g('diag-stackfrag')) {
             const stk = s.minStack || 0, frag = s.maxAllocKB || 0;
-            const kb = (b) => b >= 1024 ? (b / 1024).toFixed(1) + 'K' : b + 'B';
+            const kb = (b) => b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : b + ' B';
             // frag 0 = not sampled yet (first ~5 s), not an OOM — show '—' rather
-            // than an alarming '0K'.
-            g('diag-stackfrag').innerText = (stk ? kb(stk) : '—') + ' / ' + (frag ? frag + 'K' : '—');
+            // than an alarming '0 KB'.
+            g('diag-stackfrag').innerText = (stk ? kb(stk) : '—') + ' / ' + (frag ? kbText(frag) : '—');
             g('diag-stackfrag').style.color = (stk && stk < 512)  ? '#ff5050' :
                                               (stk && stk < 1024) ? '#ffaa00' : 'var(--text-primary)';
         }
@@ -10768,6 +10777,8 @@
                 const stk = e.minStack ? ' · stk ' + (e.minStack >= 1024 ? (e.minStack/1024).toFixed(1)+'K' : e.minStack+'B') : '';
                 // Reason truncates with ellipsis (flex:1; min-width:0) so a long
                 // reason + the stk segment can't push the version off the row.
+                // The sizes stay as a bare "127K" on these rows only: with
+                // " KB" spelled out the reason was cut down to "SW R…".
                 return '<div style="display:flex; justify-content:space-between; gap:6px; padding:3px 6px; border-bottom:1px solid #222;">' +
                        '<span style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:' + col + '; font-weight:' + (bad ? 'bold' : 'normal') + ';">' + e.reason + '</span>' +
                        '<span style="flex:none; color:#888; white-space:nowrap;">' + diagFmtUptime(e.uptimeSec) +
@@ -10810,7 +10821,7 @@
                        f.act + ' open (' + f.est + ' established, ' + f.cw + ' close-wait), peak ' + f.peak +
                        '  backlog ' + f.pend + '/' + f.backlog + '  ws clients ' + f.ws +
                        '  ' + (f.rec ? 'cleared after ' : 'NOT cleared, high for ') + diagFmtUptime(f.held) +
-                       '  heap ' + f.heap + 'K/' + f.minHeap + 'K  ' + (f.ver || '?'));
+                       '  heap ' + kbText(f.heap, f.minHeap) + '  ' + (f.ver || '?'));
             (f.c || []).forEach(c => {
                 const fl2 = [(c[4] & 1) ? 'unacked' : '', (c[4] & 2) ? 'unsent' : '', (c[4] & 4) ? 'refused-rx' : '',
                              (c[4] & 8) ? 'not port 80' : ''].filter(Boolean).join(', ');
@@ -10831,13 +10842,13 @@
         lines.push('firmware: ' + (state.buildVersion || '?') + '  commit: ' + (state.buildCommit || '?'));
         lines.push('this boot: ' + (s.resetReasonNow || '?') + '  (boot #' + (s.bootCount || 0) + ')');
         lines.push('uptime: ' + diagFmtUptime(s.uptimeSec) +
-                   '  heap now/min: ' + (s.freeHeap || 0) + 'K/' + (s.minHeap || 0) + 'K');
+                   '  heap now/min: ' + kbText(s.freeHeap, s.minHeap || 0));
         // A 0 for sensor/vib means that task doesn't exist (e.g. no IMU → no vib);
         // show 'n/a' so it doesn't read as "0 bytes free stack".
-        const stkB = v => v ? v + 'B' : 'n/a';
+        const stkB = v => v ? v + ' B' : 'n/a';
         lines.push('stacks free (sensor/vib/loop): ' + stkB(s.stackSensor) + '/' +
-                   stkB(s.stackVib) + '/' + stkB(s.stackLoop) + '  (min ' + (s.minStack || 0) + 'B)');
-        lines.push('largest free block (min): ' + (s.maxAllocKB || 0) + 'K');
+                   stkB(s.stackVib) + '/' + stkB(s.stackLoop) + '  (min ' + (s.minStack || 0) + ' B)');
+        lines.push('largest free block (min): ' + kbText(s.maxAllocKB));
         lines.push('faults: alloc ' + (s.allocFails || 0) + '  i2c ' + (s.i2cErrs || 0) +
                    '  wifi-drops ' + (s.wifiDrops || 0) + '  (last drop reason ' + (s.lastDropReason || 0) + ')' +
                    '  ws-stall-closes ' + (s.wsStallCloses || 0));
@@ -10854,8 +10865,8 @@
         lines.push('wifi: ' + (state.wifiSSID || '?') + '  ' + (state.wifiRSSI || '?') + ' dBm');
         lines.push('recent resets (newest first):');
         (s.ring || []).forEach(e => lines.push('  ' + e.reason + '  up ' + diagFmtUptime(e.uptimeSec) +
-                   '  minHeap ' + (e.minHeap || 0) + 'K  minStack ' + (e.minStack || 0) + 'B  frag ' +
-                   (e.maxAllocKB || 0) + 'K  ' + e.slot + '  ' + (e.ver || '?')));
+                   '  minHeap ' + kbText(e.minHeap) + '  minStack ' + (e.minStack || 0) + ' B  frag ' +
+                   kbText(e.maxAllocKB) + '  ' + e.slot + '  ' + (e.ver || '?')));
         const text = lines.join('\n');
         const ok = () => { if (status) { status.innerText = 'Copied to clipboard'; status.style.color = 'var(--accent-green)'; } };
         try {
@@ -10929,7 +10940,7 @@
             // BUILD_SKB by tools/embed_html.py so they refresh on every build.
             const sl = state.sourceLines, sk = state.sourceKB;
             g('about-source').innerText = (sl && sk)
-                ? sl.toLocaleString() + ' ln / ' + sk + ' KB'
+                ? sl.toLocaleString() + ' ln / ' + kbText(sk)
                 : '—';
         }
         // Color the UPDATE button from the last GitHub check, then refresh it so
@@ -15010,7 +15021,7 @@
         // Pre-flight: the bin must fit in one OTA slot.  partKB comes from the
         // device's /state so we know the exact slot size (1856 KB today).
         if (state.partKB && f.size > state.partKB * 1024) {
-            nameEl.textContent += ' — TOO LARGE for ' + state.partKB + 'K slot';
+            nameEl.textContent += ' — TOO LARGE for the ' + kbText(state.partKB) + ' slot';
             nameEl.style.color = '#ff4444';
             const btn = document.getElementById('ota-flash-btn');
             btn.style.opacity = '0.35'; btn.style.pointerEvents = 'none';
@@ -15539,7 +15550,7 @@
 
         // Must fit one OTA slot (partKB comes from the device /state).
         if (state.partKB && bytes.length > state.partKB * 1024) {
-            fail('Firmware too large for the ' + state.partKB + 'K slot'); return;
+            fail('Firmware too large for the ' + kbText(state.partKB) + ' slot'); return;
         }
 
         st.textContent = 'Verifying checksum…';

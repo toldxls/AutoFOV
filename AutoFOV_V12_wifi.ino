@@ -4186,13 +4186,14 @@ static void buildFullStateJson(String& out, bool includeCalGraph) {
     doc["buildCommit"]  = BUILD_COMMIT;
     doc["buildDate"]   = __DATE__;
     doc["buildTime"]   = __TIME__;
-    // Per-slot OTA size (tools/partitions.csv: app0/app1 = 0x1D0000 each) and
-    // which slot the bootloader picked at startup.  The memory screen draws
-    // both slots so the dual-OTA layout is visible at a glance.
-    doc["partKB"]      = 0x1D0000 / 1024;
+    // Per-slot OTA size and which slot the bootloader picked at startup.  The
+    // memory screen draws both slots so the dual-OTA layout is visible at a
+    // glance.  The size is read from the running slot, because it differs by
+    // Feather: 0x1D0000 on the 4 MB one, 0x400000 on the 16 MB one.
     doc["sketchKB"]    = ESP.getSketchSize() / 1024;
     {
         const esp_partition_t* run = esp_ota_get_running_partition();
+        doc["partKB"]  = (run ? run->size : 0x1D0000) / 1024;
         // "Free" = real headroom in the RUNNING app slot (capacity − sketch), NOT
         // ESP.getFreeSketchSpace(), which returns the identically-sized standby
         // OTA slot.  That 1.8 MB is reserved for the A/B rollback image, not app
