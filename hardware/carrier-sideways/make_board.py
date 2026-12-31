@@ -793,7 +793,9 @@ text("5V", -13.2, -33.3, 1.0)
 # The title, on one line just under the header row at the top, which leaves the open
 # ground in the middle of the board's upper half clear (the owner's wish; the case's tripod
 # mount stands over that ground).
-text(f"AutoFOV all-in-one rev {REV}", 0.0, -35.0, 1.5, bold=True)
+# The board's name runs up the right-hand edge, in the clear strip between the LEDs and the
+# bottom corner hole (the owner asked for it there, 30 December 2026; it was under the top row).
+text(f"AutoFOV all-in-one rev {REV}", 29.3, 14.0, 1.5, rot=90, bold=True)
 # The back, where the screen goes. Its outline, holes and two header rows are
 # the same turned end for end, so the back says which way round it goes: the
 # screen's own pin names beside the row that carries them, and the outline of
