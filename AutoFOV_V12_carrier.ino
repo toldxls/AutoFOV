@@ -97,7 +97,7 @@ static const uint32_t RAIL_RUN_PULSES   = 100000; // "-100 / +100 on Pos": the M
 static portMUX_TYPE railMux = portMUX_INITIALIZER_UNLOCKED;
 static struct {
   volatile bool     moving;
-  volatile int32_t  pos;            // ticks from wherever the rail was at power-on
+  volatile int32_t  pos;            // ticks from wherever the rail was at power-on, or from the home switch once it has been found
   volatile int8_t   dirSign;        // +1 toward limit switch A, -1 toward B
   volatile uint32_t slack;          // pulses still owed to take up backlash (they do not count as movement)
   volatile uint8_t  stopCause;      // 0, or why the interrupt stopped the move (STOP_*)
@@ -123,8 +123,35 @@ static uint8_t  g_page = 0, g_sel = 0;            // where the remote's menu is
 static uint16_t g_irCode[rail::ACT_COUNT];        // the command byte for each button, or IR_NO_CODE
 static bool     g_prefsDirty = false;
 static uint32_t g_prefsEditMs = 0;
-static bool     g_posLost = false;                // a limit switch tripped: the motor let go, so Start and End no longer mean anything
+static bool     g_posLost = false;                // the motor let go (a limit switch, a fault, the supply) or 0 was moved: Start and End no longer mean anything
 static bool     g_faultLatched = false;           // a move was stopped by a limit or a driver fault; STOP clears it
+// Homing. The home switch is the one at the end AWAY from the specimen, so
+// finding it only ever backs the lens off. Position is then counted from the
+// place that switch lets go. Until the rail has been homed this session its
+// position is "0 where it stood at power-on", as on the MJKZZ.
+enum : uint8_t { HOME_IDLE = 0, HOME_SEEK, HOME_PAUSE, HOME_BACKOFF, HOME_REST };
+static const uint32_t HOME_SEEK_MAX_UM = 150000;  // gives up if the switch is not met in this far
+static const uint32_t HOME_SEEK_UM_S   = 2000;    // no faster than this toward the switch
+static const uint32_t HOME_BACK_MAX_UM = 2000;    // the switch must let go within this, creeping back off it
+static const uint32_t HOME_REST_UM     = 200;     // where the rail is left afterwards, out from the switch
+static const uint32_t HOME_STOP_UM     = 100;     // as near home as any later move may end
+static const uint32_t HOME_PAUSE_MS    = 150;     // on the switch, for the driver to come back on, before creeping off
+static uint8_t  g_homeEnd = 0;                    // which switch is home: 0 not chosen, 1 switch A, 2 switch B (NVS "rail"/"home")
+static uint8_t  g_homing = HOME_IDLE;
+static uint8_t  g_homeTries = 0;
+static uint32_t g_homeAtMs = 0;
+static int8_t   g_homePin = -1;
+static rail::Travel g_travel;                     // homed or not, the stop at home, and the guard toward the specimen (NVS "guard", "guardOn")
+static volatile bool    g_homeWatch = false;      // the step interrupt is watching for the home switch to let go
+static volatile uint8_t g_homeHighs = 0;          //   pulses in a row that found it open (two make it so)
+static volatile bool    g_homeEdge = false;       // it did, at:
+static volatile int32_t g_homeEdgePos = 0;
+static volatile bool    g_homeSeekWatch = false;  // running toward home: the step interrupt also stops if the OTHER switch closes
+static volatile bool    g_homeOtherArmed = false; //   (once it has been seen open: the run may start on it)
+static int8_t   g_homeOtherPin = -1;
+static bool     g_homeNoLetGo = false;            // the last try ended with the home switch still reading pressed
+static bool     g_homeWasHomed = false;           // the rail was already homed when this Find home began
+static int32_t  g_homeShiftTicks = 0;             // how far this homing's 0 is from the 0 before it
 static uint8_t  g_stackEnd = 0;                   // how the last stack ended, until the shutter watcher takes it: 1 finished, 2 stopped
 static uint16_t g_waitInUse = 0;                  // the Wait the running stack was started with
 enum : uint8_t { END_RESTART = 0, END_POWER_CYCLE = 1, END_SLEEP = 2 };
@@ -149,6 +176,7 @@ static struct {
   bool     configured;
   bool     enableAsked;   // DRV_EN is high
   bool     outputsOn;     // the driver says its outputs are on (its ENN pin reads low)
+  bool     restartSeen;   // it said it had restarted while it was meant to be on: its settings went, and so did the rail's place
   uint8_t  misses;
   uint32_t status, gstat, ioin;
   uint16_t runMaInUse;
@@ -201,6 +229,9 @@ struct RailSnap {
   uint8_t  irLast;
   uint16_t waitInUse, waitMeasured;
   bool     drvAnswering, drvOutputsOn, drvEnableAsked;
+  uint8_t  homeEnd, homing;
+  bool     homed, guardSet;
+  int32_t  guard;
   rail::Settings set;
   uint16_t ir[rail::ACT_COUNT];
   uint8_t  ckState[CK_COUNT];
@@ -455,6 +486,10 @@ static void tmcPoll() {
   drv.outputsOn = !(ioin & 1u);                          // its ENN pin: low = outputs on
   if (tmcRead(TMC_REG_DRV_STATUS, st)) drv.status = st;
   if (tmcRead(TMC_REG_GSTAT, gs)) drv.gstat = gs;
+  // A restart while it was on loses its settings: the direction bit, the
+  // microstepping and the current all go back to the chip's own. loop() stops
+  // everything and withdraws the rail's place before the settings are put back.
+  if ((gs & 1u) && drv.enableAsked) drv.restartSeen = true;
   if (((gs & 1u) || !drv.configured) && !mot.moving) tmcConfigure();
 }
 
@@ -495,6 +530,37 @@ static void ARDUINO_ISR_ATTR railStepIsr() {
     mot.lastIntervalUs = RAIL_IDLE_TICK_US;
     timerAlarm(g_stepTimer, RAIL_IDLE_TICK_US, true, 0);
     return;
+  }
+  // Running toward home: the switch at the OTHER end closing means the rail is
+  // going the wrong way (the wrong switch is set as home, or "turn the other
+  // way" is wrong). Neither this interrupt nor the board watches that switch
+  // otherwise, so stop here.
+  if (g_homeSeekWatch) {
+    const int other = gpio_get_level((gpio_num_t)g_homeOtherPin);
+    if (!g_homeOtherArmed) { if (other == 1) g_homeOtherArmed = true; }
+    else if (other == 0) {
+      mot.moving = false;
+      mot.stopCause = g_homeOtherPin == g_pins.limitA ? STOP_LIMIT_A : STOP_LIMIT_B;
+      mot.lastIntervalUs = RAIL_IDLE_TICK_US;
+      timerAlarm(g_stepTimer, RAIL_IDLE_TICK_US, true, 0);
+      return;
+    }
+  }
+  // Creeping back off the home switch: where it lets go is home. Open on two
+  // pulses running makes it so, and the first of the two is the place.
+  if (g_homeWatch) {
+    if (gpio_get_level((gpio_num_t)g_homePin) == 1) {
+      if (g_homeHighs == 0) g_homeEdgePos = mot.pos;
+      g_homeHighs = g_homeHighs + 1;
+      if (g_homeHighs >= 2) {
+        g_homeEdge = true;
+        g_homeWatch = false;
+        mot.moving = false;
+        mot.lastIntervalUs = RAIL_IDLE_TICK_US;
+        timerAlarm(g_stepTimer, RAIL_IDLE_TICK_US, true, 0);
+        return;
+      }
+    } else g_homeHighs = 0;
   }
   // The driver's fault line, up on two pulses running (one could be a spike
   // picked up from the motor's own wiring): it has shut itself off, so stop counting.
@@ -547,10 +613,16 @@ static const char* railRefusal(int dir) {
   return nullptr;
 }
 
-// Moves by a number of ticks (positive is toward limit switch A). Returns
-// false, with the reason in g_note, if the move was not started.
-static bool railMoveBy(int32_t ticks) {
+// Starts a move by a number of ticks (positive is toward limit switch A), no
+// faster than topUmS (0 = the Top speed setting). Returns false, with the
+// reason in g_note, if the move was not started. It does not look at the home
+// stop or the guard: railMoveBy() does, and is what everything but homing calls.
+static bool railMoveStart(int32_t ticks, uint32_t topUmS) {
   if (mot.moving) { railNote("Still moving: press STOP first."); return false; }
+  // The step interrupt has just stopped a move (a limit switch, the driver's
+  // fault line) and loop() has not yet dealt with it. Starting another move now
+  // would wipe out why it stopped, and with it the fact that the motor let go.
+  if (mot.stopCause) { railNote("The rail was just stopped: try again in a moment."); return false; }
   const int32_t g = rail::grid(g_set);
   int32_t pulses = (ticks >= 0 ? ticks : -ticks) / g;
   if (pulses == 0) return true;
@@ -559,7 +631,7 @@ static bool railMoveBy(int32_t ticks) {
   if (why) { railNote("%s", why); return false; }
   if (runMaStale()) tmcConfigure();                      // the supply changed since the current was set
   if (!drv.enableAsked) { drvEnable(true); delay(2); }
-  digitalWrite(g_pins.dir, dir > 0 ? HIGH : LOW);
+  digitalWrite(g_pins.dir, rail::dirLineHigh(dir) ? HIGH : LOW);
   // Backlash: book what the last move really took up (a STOP can cut a move
   // short part-way through its slack), then work out what this one owes.
   const int32_t lashFull = (int32_t)g_set.backlash128 * 2;           // the MJKZZ counts it in 1/128 steps: two ticks each
@@ -572,10 +644,11 @@ static bool railMoveBy(int32_t ticks) {
   g_lashPlanned = slack; g_lashDir = (int8_t)dir; g_lashGrid = g;
   mot.lastDir = (int8_t)dir;
   const double perUm = rail::stepsPerUm(g_set);
-  uint32_t vmax = (uint32_t)(g_set.speedUmS * perUm);
+  uint32_t vmax = (uint32_t)((topUmS ? min<uint32_t>(topUmS, g_set.speedUmS) : g_set.speedUmS) * perUm);
   if (vmax > rail::STEP_RATE_MAX) vmax = rail::STEP_RATE_MAX;
   uint32_t vmin = (uint32_t)(RAIL_START_UM_S * perUm);
   if (vmin < 20) vmin = 20;
+  if (vmax < vmin) vmax = vmin;
   uint32_t acc = (uint32_t)(RAIL_ACCEL_UM_S2 * perUm);
   portENTER_CRITICAL(&railMux);
   mot.ramp.begin((uint32_t)pulses + slack, vmin, vmax, acc);
@@ -592,7 +665,168 @@ static bool railMoveBy(int32_t ticks) {
   portEXIT_CRITICAL(&railMux);
   return true;
 }
+static void travelNote(uint8_t why, bool stopped) {
+  if (why == rail::TRAVEL_NOT_HOMED)
+    railNote("A guard toward the specimen is set, but the rail hasn't found home since it was switched on, so the guard can't be kept. Find home first, or clear the guard.");
+  else if (why == rail::TRAVEL_AT_GUARD)
+    railNote(stopped ? "The guard toward the specimen is here: the rail won't go past it." : "It will stop at the guard toward the specimen.");
+  else if (why == rail::TRAVEL_AT_HOME)
+    railNote(stopped ? "That is as far back as the rail goes: the home switch is just behind it." : "It will stop just short of the home switch.");
+}
+// A move by a number of ticks, kept inside the home stop and the guard: one
+// that would pass either is cut short there, and one that cannot start says why.
+static bool railMoveBy(int32_t ticks) {
+  if (g_homing) { railNote("Finding home: press STOP first."); return false; }
+  if (ticks == 0) return true;
+  uint8_t why;
+  const int32_t may = rail::travelAllowed(g_travel, railPos(), ticks, why);
+  if (may == 0) { travelNote(why, true); return false; }
+  const int32_t grid = rail::grid(g_set);
+  if ((may < 0 ? -may : may) < grid) { travelNote(why, true); return false; }   // less than one pulse of room is no room
+  if (may != ticks) travelNote(why, false);
+  return railMoveStart(may, 0);
+}
 static bool railMoveTo(int32_t ticks) { return railMoveBy(ticks - railPos()); }
+
+// ───────────────────────────────────────────────────────── homing ───────────
+static int  homeSeekSign() { return rail::homeSeekSign(g_homeEnd); } // toward the home switch (switch A is the plus end)
+static char homeLetter()   { return g_homeEnd == 1 ? 'A' : 'B'; }
+// The motor let go, or was told to: where the rail is can't be trusted until it is homed again.
+static void posUnknown() {
+  g_posLost = true;
+  g_travel.homed = false;
+  g_lash = rail::Lash(); g_lashPlanned = 0;
+}
+static void homeCancel() { g_homing = HOME_IDLE; g_homeWatch = false; g_homeSeekWatch = false; }
+// Which switch is home, and the guard. Read once at start-up, and not with the
+// other settings: RECALL must not bring back an old guard over the one in use.
+static void homeLoadPrefs() {
+  Preferences p;
+  if (!p.begin("rail", true)) return;
+  g_homeEnd = p.getUChar("home", 0);
+  if (g_homeEnd > 2) g_homeEnd = 0;
+  g_travel = rail::Travel();
+  g_travel.guardSet = g_homeEnd && p.getBool("guardOn", false);
+  g_travel.guard = p.getInt("guard", 0);
+  g_travel.awaySign = (int8_t)rail::homeAwaySign(g_homeEnd);
+  p.end();
+}
+// Only ever called with the rail still: a flash write holds the step interrupt
+// up. False if it could not be written, which the caller must say.
+static bool homeSavePrefs() {
+  Preferences p;
+  if (!p.begin("rail", false)) return false;
+  const bool ok = p.putUChar("home", g_homeEnd) && p.putBool("guardOn", g_travel.guardSet) && p.putInt("guard", g_travel.guard);
+  p.end();
+  return ok;
+}
+// A run toward the home switch, with the step interrupt also watching the other one.
+static bool homeSeekStart(int32_t um, uint32_t topUmS) {
+  g_homeOtherPin = g_homeEnd == 1 ? g_pins.limitB : g_pins.limitA;
+  g_homeOtherArmed = !limitPressed(g_homeOtherPin);
+  g_homeSeekWatch = true;
+  if (railMoveStart(homeSeekSign() * rail::umToTicks(g_set, um), topUmS)) { g_homing = HOME_SEEK; return true; }
+  g_homeSeekWatch = false;
+  return false;
+}
+// On the home switch: turn the direction line round, which lets the board
+// switch the driver back on, and give it a moment before creeping off.
+static void homePause(uint32_t now) {
+  g_homeSeekWatch = false;
+  digitalWrite(g_pins.dir, rail::dirLineHigh(-homeSeekSign()) ? HIGH : LOW);
+  if (!drv.enableAsked) drvEnable(true);                 // (the rail was found already on the switch, before any move this session)
+  g_lash = rail::Lash(); g_lashPlanned = 0;              // the board cut the driver at the switch: the slack is anyone's guess
+  g_homing = HOME_PAUSE;
+  g_homeAtMs = now;
+}
+// Finds the home switch. Asked for by a button, never done unasked.
+bool railFindHome() {
+  if (g_seq.running()) { railNote("A stack is running: press STOP first."); return false; }
+  if (mot.moving || g_homing) { railNote("Still moving: press STOP first."); return false; }
+  if (!g_homeEnd) { railNote("Choose which limit switch is home first: the one at the end away from the specimen."); return false; }
+  g_homePin = g_homeEnd == 1 ? g_pins.limitA : g_pins.limitB;
+  const int seek = homeSeekSign();
+  const bool onIt = limitPressed(g_homePin);
+  if (!onIt) g_homeNoLetGo = false;
+  // A line that reads pressed for good (a shorted cable, a plug half in) would
+  // otherwise walk the rail toward the specimen a little more with every try.
+  if (g_homeNoLetGo) {
+    railNote("Limit switch %c still reads pressed, as it did when the last try gave up. Check its cable and plug before trying again.", homeLetter());
+    return false;
+  }
+  const char* why = railRefusal(onIt ? -seek : seek);
+  if (why) { railNote("%s", why); return false; }
+  g_faultLatched = false;
+  g_homeWasHomed = g_travel.homed;
+  g_travel.homed = false;
+  g_homeEdge = false; g_homeWatch = false; g_homeHighs = 0; g_homeTries = 0;
+  if (onIt) homePause(millis());
+  else if (!homeSeekStart(HOME_SEEK_MAX_UM, HOME_SEEK_UM_S)) return false;
+  railNote("Finding home: backing away to limit switch %c.", homeLetter());
+  return true;
+}
+// Called on every pass of loop().
+static void homeService(uint32_t now) {
+  if (g_homing == HOME_IDLE) return;
+  if (g_faultLatched || g_seq.running()) { railHalt(false); homeCancel(); return; }
+  const int seek = homeSeekSign(), away = -seek;
+  if (g_homing == HOME_SEEK) {
+    // The switch stops the run from the step interrupt, and loop() sends it on to homePause(). Left here, the run just ended.
+    if (!mot.moving && !mot.stopCause) {
+      homeCancel();
+      railNote("Home not found: the rail didn't reach limit switch %c. Is the right switch set as home, and is its cable in?", homeLetter());
+    }
+  } else if (g_homing == HOME_PAUSE) {
+    if ((uint32_t)(now - g_homeAtMs) < HOME_PAUSE_MS) return;
+    if (!limitPressed(g_homePin)) {
+      // It sprang back off the switch when the motor let go. Press it again, slowly, so that there is a switch to creep off.
+      if (++g_homeTries > 3) { homeCancel(); railNote("Home not found: limit switch %c won't stay pressed.", homeLetter()); return; }
+      if (!homeSeekStart(2000, RAIL_START_UM_S)) homeCancel();
+      return;
+    }
+    g_homeEdge = false;
+    g_homeHighs = 0;
+    g_homeWatch = true;
+    if (railMoveStart(away * rail::umToTicks(g_set, HOME_BACK_MAX_UM), RAIL_START_UM_S)) g_homing = HOME_BACKOFF;
+    else homeCancel();
+  } else if (g_homing == HOME_BACKOFF) {
+    if (mot.moving) return;
+    g_homeWatch = false;
+    if (!g_homeEdge) {
+      homeCancel();
+      g_homeNoLetGo = true;
+      railNote("Home not found: limit switch %c didn't let go within %u mm.", homeLetter(), (unsigned)(HOME_BACK_MAX_UM / 1000));
+      return;
+    }
+    // The place it let go is 0 from now on.
+    portENTER_CRITICAL(&railMux);
+    const int32_t edge = g_homeEdgePos;
+    mot.pos = mot.pos - edge;
+    portEXIT_CRITICAL(&railMux);
+    g_homeShiftTicks = edge;
+    // Start and End: if the rail was homed already, they were counted from
+    // this same switch and still are. If not, they were counted from wherever
+    // the rail stood at power-on, and the motor let go at the switch on the way
+    // here, so where they are now is not known well enough to shoot a stack on.
+    if (!g_homeWasHomed) g_posLost = true;
+    const rail::Travel was = g_travel;
+    g_travel = rail::travelHomedOn(g_homeEnd, rail::umToTicks(g_set, HOME_STOP_UM), was.guardSet, was.guard);
+    (void)seek;
+    if (railMoveStart(away * rail::umToTicks(g_set, HOME_REST_UM) - railPos(), 0)) g_homing = HOME_REST;
+    else homeCancel();
+  } else if (g_homing == HOME_REST) {
+    if (mot.moving) return;
+    g_homing = HOME_IDLE;
+    char more[96] = "";
+    if (g_homeWasHomed) {
+      // How far the switch's letting-go point was from where it was last time: how repeatable the switch is.
+      char by[24]; fmtUm(by, sizeof by, rail::ticksToUm(g_set, g_homeShiftTicks < 0 ? -g_homeShiftTicks : g_homeShiftTicks));
+      snprintf(more, sizeof more, " The switch let go %s from where it did last time.", by);
+    } else if (g_posLost) snprintf(more, sizeof more, " Set Start and End for the next stack.");
+    railNote("Home found: position is counted from limit switch %c%s.%s", homeLetter(),
+             g_travel.guardSet ? ", and the guard is in force" : "", more);
+  }
+}
 
 // STOP. gently = slow down first (a button); otherwise at once (a fault).
 static void railHalt(bool gently) {
@@ -1219,7 +1453,8 @@ uint8_t carrierTakeStackEnd() { const uint8_t e = g_stackEnd; g_stackEnd = 0; re
 
 // Everything stops: the stack, the motor (slowing down), the shutter contact.
 void railStop() {
-  const bool was = g_seq.running() || mot.moving;
+  const bool was = g_seq.running() || mot.moving || g_homing;
+  homeCancel();
   stackAbort();
   railHalt(true);
   if (g_shutterTimer) { esp_timer_stop(g_shutterTimer); shutterOffCb(nullptr); }
@@ -1233,7 +1468,16 @@ bool railStackRunning() { return g_seq.running(); }
 bool railStartStack() {
   if (g_seq.running()) { railNote("A stack is already running."); return false; }
   if (mot.moving) { railNote("Still moving: press STOP first."); return false; }
-  if (g_posLost) { railNote("The rail lost its place at a limit switch: set Start and End again."); return false; }
+  if (g_homing) { railNote("Finding home: press STOP first."); return false; }
+  if (g_posLost) { railNote("The rail lost its place: set Start and End again."); return false; }
+  for (const int32_t place : { g_job.start, g_job.end }) {
+    uint8_t out;
+    if (rail::travelInside(g_travel, place, out)) continue;
+    if (out == rail::TRAVEL_NOT_HOMED) travelNote(out, true);
+    else railNote("%s is %s: move it, then start again.", place == g_job.start ? "Start" : "End",
+                  out == rail::TRAVEL_AT_GUARD ? "past the guard toward the specimen" : "behind the home stop");
+    return false;
+  }
   const int32_t pos = railPos();
   const char* why = railRefusal(g_job.end > g_job.start ? 1 : g_job.end < g_job.start ? -1 : 0);
   if (!why && g_job.start != pos) why = railRefusal(g_job.start > pos ? 1 : -1);
@@ -1258,8 +1502,18 @@ static bool itemIsDrivers(uint8_t it) {
 }
 
 // One of the -100 ... +100 buttons on the selected menu item.
+// "Turn the other way" changed: plus now runs the other way along the rail, so
+// every number counted before it (the position, home, the guard, Start and End)
+// points the wrong way. The rail has to be homed again.
+static void reverseChanged(uint8_t was) {
+  if (was == g_set.reverse) return;
+  posUnknown();
+  railNote("\"Turn the other way\" changed, so the rail's position no longer means anything%s.", g_homeEnd ? ": find home again" : "");
+}
 static void railNudge(int delta) {
   const uint8_t it = menuItem();
+  if (g_homing) { railNote("Finding home: press STOP first."); return; }
+  const uint8_t wasReverse = g_set.reverse;
   const int32_t step = g_job.stepTicks;
   if (it == rail::IT_POS) {
     // On Pos they move the rail: one step size, ten, or a long run that ends at STOP or a limit switch.
@@ -1274,6 +1528,7 @@ static void railNudge(int delta) {
   if (rail::adjust(g_set, g_job, it, delta)) {
     railTouched();
     if (itemIsDrivers(it) || it == rail::IT_MSTEP) tmcConfigure();
+    reverseChanged(wasReverse);
   }
 }
 
@@ -1305,9 +1560,11 @@ void railAction(uint8_t act) {
         g_posLost = false;
       }
       break;
-    case rail::ACT_RECALL: { if (mot.moving) { railNote("Still moving: press STOP first."); break; }
-                             const rail::Job keep = g_job; railLoadPrefs(); g_job.start = keep.start; g_job.end = keep.end;
-                             rail::shotsFromStep(g_job, g_set); tmcConfigure(); railNote("Settings recalled."); } break;
+    case rail::ACT_RECALL: { if (mot.moving || g_homing) { railNote("Still moving: press STOP first."); break; }
+                             const rail::Job keep = g_job; const uint8_t wasReverse = g_set.reverse;
+                             railLoadPrefs(); g_job.start = keep.start; g_job.end = keep.end;
+                             rail::shotsFromStep(g_job, g_set); tmcConfigure(); railNote("Settings recalled.");
+                             reverseChanged(wasReverse); } break;
     case rail::ACT_SAVE:       // writing the flash holds the step interrupt up, so not while the rail is moving
                                if (mot.moving) { railTouched(); railNote("The settings will be saved when the rail stops."); }
                                else { railSavePrefs(); railNote("Settings saved."); }
@@ -1343,7 +1600,10 @@ void carrierCommand(const char* val) {
   }
   if (!boardIsCarrier()) return;
   if (!strcmp(buf, "stop"))  { railStop(); return; }
-  if (!strcmp(buf, "check")) { tmcPoll(); runChecks(true); return; }
+  if (!strcmp(buf, "check")) {                           // (it flips the direction line, which on the home switch would cut the driver)
+    if (g_homing) { railNote("Finding home: press STOP first."); return; }
+    tmcPoll(); runChecks(true); return;
+  }
   if (!strcmp(buf, "sensors"))    { sensorsPowerCycle(); return; }
   if (!strcmp(buf, "powercycle")) { carrierEndWith(END_POWER_CYCLE); return; }
   if (!strcmp(buf, "sleep"))      { carrierEndWith(END_SLEEP); return; }
@@ -1375,10 +1635,45 @@ void carrierCommand(const char* val) {
   }
   else if (!strcmp(buf, "zero")) {                       // call this place 0, and carry Start and End with it
     if (mot.moving) { railNote("Still moving: press STOP first."); return; }
+    if (g_travel.homed) { railNote("The rail is homed, so its position is counted from the home switch and can't be set to 0 here."); return; }
     portENTER_CRITICAL(&railMux);
     const int32_t p = mot.pos; mot.pos = 0;
     portEXIT_CRITICAL(&railMux);
     g_job.start -= p; g_job.end -= p;
+  }
+  else if (!strcmp(buf, "findhome")) railFindHome();
+  else if (!strcmp(buf, "home")) {                       // which switch is home: A, B or none
+    if (mot.moving || g_homing) { railNote("Still moving: press STOP first."); return; }
+    const uint8_t was = g_homeEnd;
+    g_homeEnd = (a[0] == 'A' || a[0] == 'a') ? 1 : (a[0] == 'B' || a[0] == 'b') ? 2 : 0;
+    if (g_homeEnd != was) {
+      // A guard is counted from its own home switch: with another switch as home it means nothing.
+      const bool hadGuard = g_travel.guardSet;
+      g_travel = rail::Travel();
+      g_travel.awaySign = (int8_t)rail::homeAwaySign(g_homeEnd);
+      g_homeNoLetGo = false;
+      if (!homeSavePrefs()) railNote("That could not be saved, so it will be forgotten at the next restart.");
+      else if (!g_homeEnd) railNote("No home switch is set%s.", hadGuard ? ", and the guard was cleared" : "");
+      else railNote("Limit switch %c is home%s. Press Find home to use it.", homeLetter(), hadGuard ? ", and the old guard was cleared" : "");
+    }
+  }
+  else if (!strcmp(buf, "guard")) {                      // set (here) or clear
+    if (mot.moving || g_homing) { railNote("Still moving: press STOP first."); return; }
+    if (!strcmp(a, "set")) {
+      if (!g_travel.homed) { railNote("Find home first: the guard is counted from the home switch."); return; }
+      // Not right at home: a guard there would leave the rail nowhere to go at all.
+      const int32_t here = railPos(), out = g_travel.awaySign > 0 ? here - g_travel.homeStop : g_travel.homeStop - here;
+      if (out < rail::umToTicks(g_set, 1000)) { railNote("That is within a millimetre of the home switch. Jog toward the specimen first, then set the guard."); return; }
+      g_travel.guard = here;
+      g_travel.guardSet = true;
+      char at[24]; fmtUm(at, sizeof at, rail::ticksToUm(g_set, g_travel.guard));
+      if (homeSavePrefs()) railNote("Guard set here, at %s. The rail won't go nearer the specimen than this.", at);
+      else railNote("Guard set here, at %s, but it could not be saved: it will be gone after a restart.", at);
+    } else if (!strcmp(a, "clear")) {
+      g_travel.guardSet = false;
+      if (homeSavePrefs()) railNote("Guard cleared.");
+      else railNote("Guard cleared for now, but that could not be saved: the old guard will be back after a restart.");
+    }
   }
   else if (!strcmp(buf, "save"))   railAction(rail::ACT_SAVE);
   else if (!strcmp(buf, "recall")) railAction(rail::ACT_RECALL);
@@ -1388,6 +1683,7 @@ void carrierCommand(const char* val) {
     *eq++ = 0;
     const double v = atof(eq);
     const rail::Settings was = g_set;
+    if (g_homing) { railNote("Finding home: press STOP first."); return; }
     if (!strcmp(arg, "start"))       { g_job.start = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); g_posLost = false; return; }
     if (!strcmp(arg, "end"))         { g_job.end = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); g_posLost = false; return; }
     if (!strcmp(arg, "step"))        { g_job.stepTicks = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); railTouched(); return; }
@@ -1416,6 +1712,7 @@ void carrierCommand(const char* val) {
     railTouched();
     if (was.microsteps != g_set.microsteps || was.runMa != g_set.runMa || was.idleMa != g_set.idleMa ||
         was.timeoutMs != g_set.timeoutMs || was.reverse != g_set.reverse) tmcConfigure();
+    reverseChanged(was.reverse);
   }
 }
 
@@ -1483,6 +1780,7 @@ static void railDrawRow(uint8_t row, const char* text) {
 static void railStatusText(char* out, size_t n) {
   static const char* const PH[] = { "", "to start", "settling", "shutter", "exposing", "moving", "returning" };
   if (g_seq.running())        snprintf(out, n, "shot %u of %u  %s", (unsigned)min<int>(g_seq.shot + 1, g_job.shots), (unsigned)g_job.shots, PH[g_seq.phase]);
+  else if (g_homing)          snprintf(out, n, "finding home");
   else if (mot.moving)        snprintf(out, n, "moving");
   else if (g_faultLatched)    snprintf(out, n, "stopped by a fault: press STOP");
   else if (faultBlinks())     faultText(out, n);
@@ -1552,6 +1850,7 @@ void carrierSetup() {
   xpBegin(600);
   xpBlueNow(true);                                       // on through the checks
   railLoadPrefs();
+  homeLoadPrefs();
 
   g_stepMask = 1u << g_pins.step;
   g_stepTimer = timerBegin(1000000);                     // counts microseconds
@@ -1598,6 +1897,7 @@ static void snapPublish() {
   s.waitMeasured = (uint16_t)min<uint32_t>(65535, vibSuggestedWait.load());
   s.waitInUse = g_seq.running() ? g_waitInUse : rail::waitInUse(g_set, s.waitMeasured);
   s.drvAnswering = drv.answering; s.drvOutputsOn = drv.outputsOn; s.drvEnableAsked = drv.enableAsked;
+  s.homeEnd = g_homeEnd; s.homing = g_homing; s.homed = g_travel.homed; s.guardSet = g_travel.guardSet; s.guard = g_travel.guard;
   s.set = g_set;
   memcpy(s.ir, g_irCode, sizeof s.ir);
   for (uint8_t i = 0; i < CK_COUNT; i++) { s.ckState[i] = g_check[i].state; memcpy(s.ckDetail[i], g_check[i].detail, sizeof s.ckDetail[i]); }
@@ -1653,16 +1953,23 @@ void carrierLoop() {
     irLearn = 0;
   }
 
+  // Finding home: the home switch is where that run is meant to end, so it is not a fault.
+  if (g_homing == HOME_SEEK && mot.stopCause == (g_homeEnd == 1 ? STOP_LIMIT_A : STOP_LIMIT_B)) {
+    mot.stopCause = STOP_NONE;
+    homePause(now);
+  }
   // A move the interrupt stopped at a limit switch.
   if (mot.stopCause) {
     const uint8_t c = mot.stopCause;
     mot.stopCause = STOP_NONE;
-    const bool wasStack = g_seq.running();
+    const bool wasStack = g_seq.running(), wasHoming = g_homing != HOME_IDLE;
     stackAbort();
-    g_posLost = true;                                    // the driver was switched off there, or shut itself off: the motor let go
+    homeCancel();
+    posUnknown();                                        // the driver was switched off there, or shut itself off: the motor let go
     g_faultLatched = true;
-    g_lash = rail::Lash(); g_lashPlanned = 0;            // and where the screw sits in its backlash is anyone's guess
-    if (c == STOP_DRIVER) {
+    if (wasHoming && c != STOP_DRIVER) {
+      railNote("Finding home stopped: the rail met limit switch %s, at the other end from the one set as home. Either the wrong switch is set as home, or \"Turn the other way\" is set wrong.", c == STOP_LIMIT_A ? "A" : "B");
+    } else if (c == STOP_DRIVER) {
       tmcPoll();                                         // what it says is wrong, for the checks and the message
       const char* why = drvFaultText();
       drvEnable(false);                                  // which also lets its fault line down
@@ -1670,6 +1977,8 @@ void carrierLoop() {
     } else
     railNote("Stopped at limit switch %s%s. Move off it the other way, then set Start and End again.", c == STOP_LIMIT_A ? "A" : "B", wasStack ? " during a stack" : "");
   }
+
+  homeService(now);
 
   // The stack.
   if (g_seq.running()) {
@@ -1695,24 +2004,29 @@ void carrierLoop() {
   if ((uint32_t)(now - slowMs) >= 500) {
     slowMs = now;
     tmcPoll();
-    if (drvFaulted() && (mot.moving || g_seq.running())) {
-      stackAbort(); railHalt(false); g_faultLatched = true;
-      railNote("Stopped: the motor driver reports a fault.");
-    }
-    // With the motor supply gone the driver is off anyway; drop the enable line
-    // so it comes back off. The motor lets go when that happens, so the place
-    // it was at can't be trusted afterwards, and a stack under way ends there.
-    if (drv.enableAsked && !mot.moving && (g_vmMv < VM_MIN_MV || drvFaulted())) {
-      const bool wasStack = g_seq.running(), lowSupply = g_vmMv < VM_MIN_MV;
+    // The motor supply gone, a driver fault, the driver restarted, or the driver
+    // silent: in each the motor has let go or is no longer doing what the step
+    // pulses say (a restarted driver has lost its direction bit, its
+    // microstepping and its current). Moving or not, everything stops here, the
+    // enable line is dropped so that the driver comes back off, and the rail's
+    // place is withdrawn: it has to be homed again, and Start and End set again.
+    const bool lowSupply = g_vmMv < VM_MIN_MV, restarted = drv.restartSeen;
+    if (drv.enableAsked && (lowSupply || restarted || !drv.answering || drvFaulted())) {
+      const bool wasStack = g_seq.running(), wasBusy = wasStack || mot.moving || g_homing != HOME_IDLE;
+      char why[64];
+      if (lowSupply)           snprintf(why, sizeof why, "The motor supply fell to %u.%u V", (unsigned)(g_vmMv / 1000), (unsigned)((g_vmMv % 1000) / 100));
+      else if (restarted)      snprintf(why, sizeof why, "The motor driver restarted (its supply dipped)");
+      else if (!drv.answering) snprintf(why, sizeof why, "The motor driver stopped answering");
+      else                     snprintf(why, sizeof why, "The motor driver reports a fault (%s)", drvFaultText());
+      railHalt(false);
       stackAbort();
+      homeCancel();
       drvEnable(false);
-      g_posLost = true;
-      g_lash = rail::Lash(); g_lashPlanned = 0;
-      if (wasStack) g_faultLatched = true;
-      if (lowSupply) railNote("The motor supply fell to %u.%u V, so the motor was switched off%s. Set Start and End again.",
-                              (unsigned)(g_vmMv / 1000), (unsigned)((g_vmMv % 1000) / 100), wasStack ? " and the stack stopped" : "");
-      else railNote("The motor driver reports a fault, so the motor was switched off%s. Set Start and End again.", wasStack ? " and the stack stopped" : "");
+      posUnknown();
+      if (wasBusy) g_faultLatched = true;
+      railNote("%s, so the motor was switched off%s. Set Start and End again.", why, wasStack ? " and the stack stopped" : wasBusy ? " and the move stopped" : "");
     }
+    drv.restartSeen = false;
     runChecks(false);
   }
   ledService(now);
@@ -1758,6 +2072,8 @@ void carrierJson(String& out) {
     doc["posLost"] = s.posLost;  doc["fault"] = s.fault;  doc["shutter"] = s.shutter;
     doc["vm"] = s.vmMv / 1000.0;  doc["heldUp"] = s.heldUp;
     doc["page"] = s.page;  doc["sel"] = s.sel;  doc["note"] = s.note;
+    JsonObject hm = doc["home"].to<JsonObject>();
+    hm["end"] = s.homeEnd;  hm["homed"] = s.homed;  hm["busy"] = s.homing != 0;  hm["guardOn"] = s.guardSet;  hm["guard"] = s.guard * k;
     JsonObject p = doc["pd"].to<JsonObject>();
     p["found"] = s.pdAddr != 0;  p["protocol"] = s.pdProtocol;  p["asked"] = s.pdAsked;  p["maxMa"] = s.pdMaxMa;
     JsonObject d = doc["drv"].to<JsonObject>();

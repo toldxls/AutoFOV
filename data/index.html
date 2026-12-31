@@ -2662,10 +2662,29 @@
           <div class="rl-three">
             <div class="rl-btn rl-quiet" onclick="railCmd('goto:start')">Go to Start</div>
             <div class="rl-btn rl-quiet" onclick="railCmd('goto:end')">Go to End</div>
-            <div class="rl-btn rl-quiet" onclick="railCmd('zero')" title="Call this place 0. Start and End keep their places on the rail.">Zero here</div>
+            <div class="rl-btn rl-quiet" onclick="railCmd('zero')" title="Call this place 0. Start and End keep their places on the rail. Not for a rail that has found home: its 0 is the home switch.">Zero here</div>
           </div>
           <div class="rl-hint">The numbered buttons move by the step size set under Stack. Forward is toward limit switch A.
-            Position is counted from where the rail was when it was switched on.</div>
+            Position is counted from where the rail was when it was switched on, until it has found home.</div>
+        </div>
+
+        <div class="rl-card">
+          <div class="rl-k">Home and guard</div>
+          <div class="rl-row"><label>Home switch</label><select id="rl-in-home" onchange="railCmd('home:' + this.value); this.blur();">
+            <option value="none">not set</option><option value="A">limit A</option><option value="B">limit B</option></select><span class="rl-u"></span></div>
+          <div class="rl-row"><span class="rl-l">Position is</span><span id="rl-homed" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><span class="rl-l">Guard</span><span id="rl-guard" class="rl-v">&mdash;</span></div>
+          <div class="rl-three">
+            <div class="rl-btn rl-quiet" id="rl-findhome" onclick="railSure(this, 'findhome', railHomeAsk())" title="Runs the rail to the home switch, then counts position from where the switch lets go. Click twice.">Find home</div>
+            <div class="rl-btn rl-quiet" onclick="railCmd('guard:set')" title="This place becomes the nearest the rail may come to the specimen">Set guard here</div>
+            <div class="rl-btn rl-quiet" onclick="railSure(this, 'guard:clear')" title="Click twice">Clear guard</div>
+          </div>
+          <div class="rl-hint">Home is the limit switch at the end away from the specimen: if the wrong one is chosen, Find home
+            runs toward the specimen, so check before the first try. Find home runs the rail to that switch, creeps back off
+            it (2 mm at most) to where the switch lets go, and counts position from there. The guard is the nearest you allow
+            the rail to the specimen: jog there, press Set guard here, and no move or stack will pass it. A saved guard only
+            works once the rail has found home, so until then nothing moves toward the specimen. Choosing a different home
+            switch clears the guard.</div>
         </div>
 
         <div class="rl-card">
@@ -17185,7 +17204,8 @@
         setTimeout(railPoll, 150);          // show the result without waiting for the next tick
     }
     // The two buttons that take the board away ask first: click, then click again within three seconds.
-    function railSure(el, cmd) {
+    // ask is what the button says while it waits for the second click.
+    function railSure(el, cmd, ask) {
         if (el.dataset.armed) {
             clearTimeout(+el.dataset.armed); delete el.dataset.armed;
             el.innerText = el.dataset.label;
@@ -17193,8 +17213,13 @@
             return;
         }
         el.dataset.label = el.innerText;
-        el.innerText = 'Sure? Click again';
+        el.innerText = ask || 'Sure? Click again';
         el.dataset.armed = setTimeout(() => { delete el.dataset.armed; el.innerText = el.dataset.label; }, 3000);
+    }
+    // What Find home says before the second click: which way the rail is about to run.
+    let railHomeEnd = 0;
+    function railHomeAsk() {
+        return railHomeEnd ? 'To limit ' + (railHomeEnd === 1 ? 'A' : 'B') + '? Click again' : 'Sure? Click again';
     }
     function railOpen() {
         document.getElementById('rail-panel').classList.add('open');
@@ -17250,6 +17275,7 @@
         const stack = s.phase > 0;
         let st = 'Ready', col = '#9fe6cf';
         if (stack) { st = 'Stack: picture ' + Math.min(s.shot + 1, s.shots) + ' of ' + s.shots + ' · ' + RAIL_PHASE[s.phase]; col = '#7dffb0'; }
+        else if (s.home && s.home.busy) { st = 'Finding home'; col = '#8fd0ff'; }
         else if (s.moving) { st = 'Moving'; col = '#8fd0ff'; }
         else if (s.fault) { st = 'Stopped by a fault — press STOP to clear it'; col = '#ff8a94'; }
         else if (s.red) { st = 'Not ready — see the checks'; col = '#ffaa00'; }
@@ -17264,6 +17290,13 @@
         g('rl-actual').innerText = s.shots > 1 ? s.stepActual.toFixed(3) + ' µm between pictures' : 'one picture';
         g('rl-time').innerText = railDuration(s.seconds) + ', plus the moves';
         g('rl-bar').firstElementChild.style.width = (stack && s.shots ? Math.round(100 * s.shot / s.shots) : 0) + '%';
+        const hm = s.home || {}, hmName = hm.end === 1 ? 'A' : 'B';      // (firmware from before homing sends no "home")
+        railHomeEnd = hm.end || 0;
+        railPut('rl-in-home', hm.end === 1 ? 'A' : hm.end === 2 ? 'B' : 'none');
+        g('rl-homed').innerText = hm.busy ? 'being found…'
+            : hm.homed ? 'counted from limit switch ' + hmName : 'counted from where it was switched on';
+        g('rl-guard').innerText = !hm.guardOn ? 'none'
+            : railUm(hm.guard) + (hm.homed ? ', in force' : ', not in force until the rail finds home');
         const c = s.set;
         railPut('rl-in-mstep', c.mstep); railPut('rl-in-run', c.run); railPut('rl-in-idle', c.idle); railPut('rl-in-pitch', c.pitch);
         railPut('rl-in-trev', c.trev); railPut('rl-in-backlash', c.backlash); railPut('rl-in-speed', c.speed);

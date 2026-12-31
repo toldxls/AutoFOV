@@ -164,7 +164,7 @@ travel is pressed.
   in tens of milliseconds.
 - **Position** is kept in 1/256 steps so it stays true when the microstepping
   is changed. It is counted from where the rail was at power-on, like the
-  MJKZZ. There is no homing.
+  MJKZZ, until the rail has found home (below).
 - **Defaults** (change them on the RAIL panel): 1/16 step, 880 mA run, 300 mA
   idle, 1000 µm pitch, 400 steps a turn, Wait 1500, Snap 300, Hold 500 ms,
   top speed 2 mm/s, go back to Start after a stack. 880 mA is "1.25 A if that
@@ -179,6 +179,61 @@ travel is pressed.
   that was stopped is reported as stopped, not done, unless every picture had
   already been taken and it was only on its way back. (Pictures taken one at a
   time still end the old way, after five seconds of quiet.)
+
+## Home and the guard
+
+As on the MJKZZ, position is 0 wherever the rail stood when the power came on.
+Homing is on top of that and is only ever done when asked for (**Find home**
+on the RAIL panel, two clicks; there is no button for it on the remote).
+
+- **The home switch** is the limit switch at the end *away from the specimen*,
+  chosen on the RAIL panel (A or B; kept in NVS `"rail"`/`home`). The run to
+  it is then away from the specimen. If the wrong switch is chosen the run is
+  toward the specimen: the firmware can't tell, and the panel says so.
+- **The sequence** (`homeService()` in the carrier tab):
+  1. Run toward the home switch at no more than 2 mm/s. The step interrupt
+     stops at the switch, and the board cuts the driver there by itself. During
+     this run the interrupt also watches the *other* switch, which nothing
+     watches otherwise: if it closes, the rail is going the wrong way, and it
+     stops with a message saying so.
+  2. Turn the direction line round, which lets the driver back on, and wait
+     150 ms.
+  3. Creep back off the switch at 100 µm/s, for 2 mm at most, with the step
+     interrupt watching it. Open on two pulses running, the first of them is 0.
+  4. Leave the rail 200 µm out from the switch.
+- **Steps 3 and 4 move toward the specimen**, by 2.2 mm at most, and are not
+  held by the guard. If the home line reads pressed for good (a shorted cable),
+  step 3 gives up after 2 mm and Find home is refused until the line has been
+  seen open again, so it can't walk the rail in.
+- **Start and End** stay as they are if the rail was already homed (they were
+  counted from the same switch). If it was not, they were counted from
+  wherever the rail stood at power-on and the motor let go at the switch on
+  the way, so they have to be set again.
+- **Homing again** says how far the switch's letting-go point was from the
+  last time: that is how repeatable the switch is.
+- **After that** no move ends nearer the switch than 100 µm (`homeStop`), so
+  the rail doesn't run onto it again, and **Zero here** is refused: 0 is the
+  switch.
+- **The guard** is the nearest the rail may come to the specimen: jog there
+  and press **Set guard here**. It is kept in NVS (`guard`, `guardOn`), counted
+  from the home switch. A move that would pass it is cut short at it, and a
+  stack whose Start or End is past it is refused. Choosing a different home
+  switch clears it.
+- **A guard that can't be kept is not ignored.** After a restart the rail has
+  not been homed, so it doesn't know where the guard is. Until Find home has
+  been run, nothing moves *toward the specimen* while a guard is saved; moves
+  away from it are free. Clear the guard to go back to the MJKZZ's way.
+- **Home is lost**, and has to be found again, after: a restart or sleep; a
+  limit switch tripping; the driver shutting itself off, restarting or going
+  silent; the motor supply dropping; "Turn the other way" being changed; a
+  different home switch being chosen.
+- **What it can't see:** steps the motor loses without the driver noticing.
+  There is no stall detection yet, so a rail that has been forced or has
+  slipped is not where the count says, and the guard has moved with it. Find
+  home again after anything like that.
+- The arithmetic and the direction rules (`rail::Travel`, `travelAllowed`,
+  `travelInside`, `homeSeekSign`, `dirLineHigh`) are in `carrier_core.h` and
+  tested there.
 
 ## The remote
 
@@ -299,11 +354,26 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
 9. **Power-cycle the board**, scope on the board's 3.3 V: it should fall to
    nothing and come back within about a second, and the diagnostics screen
    should show POWERON for that start, not "PWR-CYCLE FAILED".
-10. **Sleep**, then wake it by touch, and again by the remote. Check that the
+10. **Home.** Work out by hand which switch is at the end away from the
+    specimen (press each and watch its lamp on the RAIL panel), set it, and
+    take the lens or the specimen away for the first try. Press Find home
+    (twice) with a finger near the power button. It should run to that switch,
+    stop, creep back off it and say "Home found". If it runs the other way,
+    STOP it: the wrong switch is set, or "Turn the other way" is wrong. Then
+    press it four more times: each note says how far the switch let go from
+    the time before, which is how repeatable the switch is. Then set a guard
+    and try to jog past it, and restart and check that nothing will move
+    toward the specimen until home has been found again.
+11. **Sleep**, then wake it by touch, and again by the remote. Check that the
     motor stays off and the camera does not fire going in or coming out, and
     that the backlight stays dark while it listens after an infrared wake.
 
 ## Not done yet
+
+- **Remembering the position, or Start and End, across a power-off.** After a
+  restart the rail is at 0 again until it is homed, and Start and End are not
+  kept. With homing they could be.
+- **Homing by itself at start-up.** It is only ever asked for.
 
 - **Stall detection.** The driver's fault and stall line is wired and read
   (rev 2.1-S): the motor stops within two step pulses of the driver shutting

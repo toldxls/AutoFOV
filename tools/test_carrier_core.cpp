@@ -268,8 +268,92 @@ static void names() {
   CHECK(IT_COUNT == ITEMS_PER_PAGE * PAGES, "three full pages of settings");
 }
 
+static void travel() {
+  uint8_t why = 9;
+  // Not homed and no guard: as on the MJKZZ, anything goes.
+  Travel t;
+  CHECK(travelAllowed(t, 0, +5000, why) == 5000 && why == TRAVEL_FREE, "not homed, no guard: free");
+  CHECK(travelAllowed(t, 0, -5000, why) == -5000 && why == TRAVEL_FREE, "not homed, no guard: free the other way");
+  CHECK(travelInside(t, 123456, why) && why == TRAVEL_FREE, "not homed, no guard: any place will do for a stack");
+
+  // A guard saved, but the rail not homed this session: nothing toward the specimen.
+  t.guardSet = true; t.guard = 80000; t.awaySign = +1;
+  CHECK(travelAllowed(t, 0, +10, why) == 0 && why == TRAVEL_NOT_HOMED, "guard set, not homed: no move toward the specimen");
+  CHECK(travelAllowed(t, 0, -10, why) == -10 && why == TRAVEL_FREE, "guard set, not homed: away from it is fine");
+  CHECK(!travelInside(t, 100, why) && why == TRAVEL_NOT_HOMED, "guard set, not homed: no stack");
+  t.awaySign = -1;
+  CHECK(travelAllowed(t, 0, -10, why) == 0 && why == TRAVEL_NOT_HOMED, "the same with the specimen on the minus side");
+  CHECK(travelAllowed(t, 0, +10, why) == +10, "and away from it is plus");
+
+  // Homed, home at the minus end (switch B), the specimen toward plus.
+  t = Travel(); t.homed = true; t.awaySign = +1; t.homeStop = 640; t.guardSet = true; t.guard = 80000;
+  CHECK(travelAllowed(t, 1280, +1000, why) == 1000 && why == TRAVEL_FREE, "inside: all of it");
+  CHECK(travelAllowed(t, 79000, +5000, why) == 1000 && why == TRAVEL_AT_GUARD, "cut short at the guard");
+  CHECK(travelAllowed(t, 80000, +1, why) == 0 && why == TRAVEL_AT_GUARD, "at the guard: no further");
+  CHECK(travelAllowed(t, 80500, +1, why) == 0 && why == TRAVEL_AT_GUARD, "past the guard (it was set nearer since): no further");
+  CHECK(travelAllowed(t, 80500, -300, why) == -300 && why == TRAVEL_FREE, "past the guard: back out is free");
+  CHECK(travelAllowed(t, 1280, -5000, why) == -640 && why == TRAVEL_AT_HOME, "cut short at home");
+  CHECK(travelAllowed(t, 640, -1, why) == 0 && why == TRAVEL_AT_HOME, "at home: no further back");
+  CHECK(travelAllowed(t, 2000000000, -2100000000, why) == -1999999360 && why == TRAVEL_AT_HOME, "a very long run does not overflow");
+  CHECK(travelInside(t, 640, why) && travelInside(t, 80000, why), "both ends are inside");
+  CHECK(!travelInside(t, 639, why) && why == TRAVEL_AT_HOME, "behind home is outside");
+  CHECK(!travelInside(t, 80001, why) && why == TRAVEL_AT_GUARD, "beyond the guard is outside");
+  t.guardSet = false;
+  CHECK(travelAllowed(t, 79000, +5000000, why) == 5000000 && why == TRAVEL_FREE, "no guard: toward the specimen is free");
+  CHECK(travelInside(t, 99999999, why), "no guard: anywhere out from home will do");
+
+  // The mirror image: home at the plus end (switch A), the specimen toward minus.
+  t = Travel(); t.homed = true; t.awaySign = -1; t.homeStop = -640; t.guardSet = true; t.guard = -80000;
+  CHECK(travelAllowed(t, -1280, -1000, why) == -1000 && why == TRAVEL_FREE, "mirror: inside");
+  CHECK(travelAllowed(t, -79000, -5000, why) == -1000 && why == TRAVEL_AT_GUARD, "mirror: cut short at the guard");
+  CHECK(travelAllowed(t, -1280, +5000, why) == +640 && why == TRAVEL_AT_HOME, "mirror: cut short at home");
+  CHECK(travelAllowed(t, -640, +1, why) == 0 && why == TRAVEL_AT_HOME, "mirror: at home");
+  CHECK(travelInside(t, -640, why) && travelInside(t, -80000, why) && !travelInside(t, -639, why) && !travelInside(t, -80001, why), "mirror: the ends");
+  // The home stop holds with no guard set as well (a mistake here once passed every other check).
+  t = Travel(); t.homed = true; t.awaySign = +1; t.homeStop = 640;
+  CHECK(travelAllowed(t, 1280, -5000, why) == -640 && why == TRAVEL_AT_HOME, "no guard: still cut short at home");
+  CHECK(travelAllowed(t, 640, -1, why) == 0 && why == TRAVEL_AT_HOME, "no guard: at home, no further back");
+  // One tick short of a limit, a move of two is cut to one, at each end and each way round.
+  t.guardSet = true; t.guard = 80000;
+  CHECK(travelAllowed(t, 79999, +2, why) == +1 && why == TRAVEL_AT_GUARD, "one tick of room at the guard");
+  CHECK(travelAllowed(t, 641, -2, why) == -1 && why == TRAVEL_AT_HOME, "one tick of room at home");
+  t = Travel(); t.homed = true; t.awaySign = -1; t.homeStop = -640; t.guardSet = true; t.guard = -80000;
+  CHECK(travelAllowed(t, -79999, -2, why) == -1 && why == TRAVEL_AT_GUARD, "mirror: one tick of room at the guard");
+  CHECK(travelAllowed(t, -641, +2, why) == +1 && why == TRAVEL_AT_HOME, "mirror: one tick of room at home");
+
+  // Both ways round, with and without a guard: what is allowed never runs the
+  // other way, never goes further than asked, says why when it is cut short,
+  // and a move that starts inside the limits ends inside them.
+  for (uint8_t homeEnd = 1; homeEnd <= 2; homeEnd++)
+    for (int guarded = 0; guarded <= 1; guarded++) {
+      const int away = homeAwaySign(homeEnd);
+      const Travel tr = travelHomedOn(homeEnd, 640, guarded != 0, away * 80000);
+      CHECK(tr.awaySign == away && tr.homeStop == away * 640, "limits for home switch %u point away from it", (unsigned)homeEnd);
+      for (int32_t out = -3000; out <= 90000; out += 1777) {          // how far out from home, toward the specimen
+        const int32_t pos = away * out;
+        uint8_t in0;
+        const bool inside = travelInside(tr, pos, in0);
+        for (int32_t ticks = -100000; ticks <= 100000; ticks += 4999) {
+          const int32_t got = travelAllowed(tr, pos, ticks, why);
+          CHECK((ticks >= 0 ? (got >= 0 && got <= ticks) : (got <= 0 && got >= ticks)), "from %d by %d gave %d", pos, ticks, got);
+          if (got != ticks) CHECK(why != TRAVEL_FREE, "a shortened move says why (from %d by %d)", pos, ticks);
+          uint8_t in1;
+          if (inside) CHECK(travelInside(tr, pos + got, in1), "home %u, guard %d: from %d by %d ends outside, at %d", (unsigned)homeEnd, guarded, pos, ticks, pos + got);
+        }
+      }
+      // A move in the seek direction is the one the home stop limits; one the other way, the guard.
+      const int seek = homeSeekSign(homeEnd);
+      CHECK(travelAllowed(tr, away * 1000, seek * 100000, why) == seek * 360 && why == TRAVEL_AT_HOME, "home %u: toward the switch stops at the home stop", (unsigned)homeEnd);
+      if (guarded) CHECK(travelAllowed(tr, away * 1000, away * 100000, why) == away * 79000 && why == TRAVEL_AT_GUARD, "home %u: toward the specimen stops at the guard", (unsigned)homeEnd);
+    }
+  // Switch A is the plus end, and DIR high is what drives toward it.
+  CHECK(homeSeekSign(1) == +1 && homeSeekSign(2) == -1 && homeAwaySign(1) == -1 && homeAwaySign(2) == +1, "which way home is");
+  CHECK(dirLineHigh(homeSeekSign(1)) && !dirLineHigh(homeSeekSign(2)), "DIR is high seeking switch A and low seeking switch B");
+  CHECK(!dirLineHigh(homeAwaySign(1)) && dirLineHigh(homeAwaySign(2)), "and the other way coming back off it");
+}
+
 int main() {
-  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); lash(); names();
+  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); lash(); travel(); names();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

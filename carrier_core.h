@@ -256,6 +256,74 @@ struct Lash {
   }
 };
 
+// ──────────────────────────────────────────────── where the rail may go ──────
+// Once the rail has found its home switch (the one at the end away from the
+// specimen), position is counted from the place that switch lets go, and two
+// ends are known: home itself, and, if one has been set, a guard toward the
+// specimen that the rail must not pass. Until it has been homed this session
+// the rail's place is only "wherever it stood when the power came on", as on
+// the MJKZZ, and a guard cannot be kept.
+struct Travel {
+  bool    homed = false;
+  int8_t  awaySign = 1;      // the direction away from home, toward the specimen: +1 or -1
+  int32_t homeStop = 0;      // as near home as a move may end: a little short of the switch
+  bool    guardSet = false;
+  int32_t guard = 0;         // as near the specimen as a move may end
+};
+enum : uint8_t { TRAVEL_FREE = 0, TRAVEL_AT_HOME = 1, TRAVEL_AT_GUARD = 2, TRAVEL_NOT_HOMED = 3 };
+
+// Which way things point for a home switch (1 = switch A, at the plus end;
+// 2 = switch B). Here, and not in the firmware's own file, so that the tests
+// can hold them against each other.
+inline int  homeSeekSign(uint8_t homeEnd) { return homeEnd == 1 ? +1 : -1; }    // toward the home switch
+inline int  homeAwaySign(uint8_t homeEnd) { return -homeSeekSign(homeEnd); }    // away from it, toward the specimen
+inline bool dirLineHigh(int dir)          { return dir > 0; }                   // the board's interlock takes DIR high to mean "toward switch A"
+// The limits for a rail homed on this switch: stopTicks is how far short of the switch a move must end.
+inline Travel travelHomedOn(uint8_t homeEnd, int32_t stopTicks, bool guardSet, int32_t guard) {
+  Travel t;
+  t.homed = true;
+  t.awaySign = (int8_t)homeAwaySign(homeEnd);
+  t.homeStop = t.awaySign * (stopTicks < 0 ? -stopTicks : stopTicks);
+  t.guardSet = guardSet;
+  t.guard = guard;
+  return t;
+}
+
+// How much of a move of `ticks` from `pos` is allowed: all of it, part of it,
+// or none (0). why says what cut it short.
+inline int32_t travelAllowed(const Travel& t, int32_t pos, int32_t ticks, uint8_t& why) {
+  why = TRAVEL_FREE;
+  if (ticks == 0) return 0;
+  const bool towardSpecimen = (ticks > 0) == (t.awaySign > 0);
+  if (!t.homed) {
+    // A guard that cannot be kept is not ignored: nothing moves toward the specimen until the rail is homed.
+    if (t.guardSet && towardSpecimen) { why = TRAVEL_NOT_HOMED; return 0; }
+    return ticks;
+  }
+  if (towardSpecimen && !t.guardSet) return ticks;
+  const int64_t limit = towardSpecimen ? t.guard : t.homeStop;
+  const uint8_t cause = towardSpecimen ? TRAVEL_AT_GUARD : TRAVEL_AT_HOME;
+  const int64_t room = ticks > 0 ? limit - (int64_t)pos : (int64_t)pos - limit;   // how far it may still go this way
+  if (room <= 0) { why = cause; return 0; }
+  const int64_t want = ticks > 0 ? (int64_t)ticks : -(int64_t)ticks;
+  if (want <= room) return ticks;
+  why = cause;
+  return (int32_t)(ticks > 0 ? room : -room);
+}
+
+// Is this a place a stack may use? why says which end it is beyond.
+inline bool travelInside(const Travel& t, int32_t p, uint8_t& why) {
+  why = TRAVEL_FREE;
+  if (!t.homed) { if (t.guardSet) why = TRAVEL_NOT_HOMED; return !t.guardSet; }
+  const int64_t fromHome = t.awaySign > 0 ? (int64_t)p - t.homeStop : (int64_t)t.homeStop - p;   // how far out from home
+  if (fromHome < 0) { why = TRAVEL_AT_HOME; return false; }
+  if (t.guardSet) {
+    const int64_t pastGuard = t.awaySign > 0 ? (int64_t)p - t.guard : (int64_t)t.guard - p;
+    if (pastGuard > 0) { why = TRAVEL_AT_GUARD; return false; }
+  }
+  return true;
+}
+
 // ───────────────────────────────────────────────────────────── a stack ───────
 // Start and End as the MJKZZ has them, a step size, and the number of shots.
 // The shots are spread evenly from Start to End with one at each end, as the
