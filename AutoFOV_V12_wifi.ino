@@ -4118,6 +4118,8 @@ static void buildFullStateJson(String& out, bool includeCalGraph) {
     doc["measSh"]        = (int)measuredPulses;
     doc["stackActive"]   = mjkzzStackActive ? 1 : 0;   // V12.3: MJKZZ stack running?
     doc["carrier"]       = boardIsCarrier() ? 1 : 0;   // on the all-in-one board: the dashboard shows the RAIL screen
+    doc["feather"]       = featherName(g_board.feather);   // which Feather start-up found (the About screen shows it)
+    doc["wiringSet"]     = g_board.wiringSetting;          // 0 = worked out at start-up, 1 or 2 = set by hand
     doc["brightness"]    = currentBrightness;
     doc["ledEnabled"]    = ledEnabled ? 1 : 0;
     doc["ledDuty"]       = currentLedDuty;

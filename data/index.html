@@ -1242,14 +1242,17 @@
                      flash) so the About screen is left to describe what the
                      device IS, not how it's currently doing. -->
                 <div class="gfx-text" style="width:240px; text-align:center; top:176px; font-size:10px; color:var(--text-disabled); letter-spacing:0.08em;">HARDWARE</div>
-                <div class="gfx-text" style="left: 15px; top: 188px; color: var(--text-disabled);">ToF:</div>
-                <div class="gfx-text" style="right: 15px; top: 188px; color: var(--accent-cyan);">VL53L4CX</div>
-                <div class="gfx-text" style="left: 15px; top: 204px; color: var(--text-disabled);">IMU:</div>
-                <div class="gfx-text" style="right: 15px; top: 204px; color: var(--accent-cyan);">LSM6DSOX</div>
-                <div class="gfx-text" style="left: 15px; top: 220px; color: var(--text-disabled);">Touch:</div>
-                <div class="gfx-text" style="right: 15px; top: 220px; color: var(--accent-cyan);">FT6206</div>
-                <div class="gfx-text" style="left: 15px; top: 236px; color: var(--text-disabled);">Display:</div>
-                <div class="gfx-text" style="right: 15px; top: 236px; color: var(--accent-cyan);">ILI9341 240&times;320</div>
+                <!-- Which Feather this is and how it is wired, as the device worked
+                     it out at start-up. The sensors and the screen share two
+                     rows to make room. -->
+                <div class="gfx-text" style="left: 15px; top: 188px; color: var(--text-disabled);">Board:</div>
+                <div id="about-board" class="gfx-text" style="right: 15px; top: 188px; color: var(--accent-green);">—</div>
+                <div class="gfx-text" style="left: 15px; top: 204px; color: var(--text-disabled);">Wiring:</div>
+                <div id="about-wiring" class="gfx-text" style="right: 15px; top: 204px; color: var(--accent-green);">—</div>
+                <div class="gfx-text" style="left: 15px; top: 220px; color: var(--text-disabled);">Sensors:</div>
+                <div class="gfx-text" style="right: 15px; top: 220px; color: var(--accent-cyan);">VL53L4CX &middot; LSM6DSOX</div>
+                <div class="gfx-text" style="left: 15px; top: 236px; color: var(--text-disabled);">Screen:</div>
+                <div class="gfx-text" style="right: 15px; top: 236px; color: var(--accent-cyan);">ILI9341 &middot; FT6206 touch</div>
                 <div class="gfx-text" style="left: 15px; top: 252px; color: var(--text-disabled);">Source:</div>
                 <div id="about-source" class="gfx-text" style="right: 15px; top: 252px; color: var(--text-disabled);">—</div>
 
@@ -10915,6 +10918,12 @@
         if (g('about-commit'))   g('about-commit').innerText  = state.buildCommit
             ? state.buildCommit + ' · ' + (state.buildDate || '') + ' · ' + (state.buildTime || '')
             : '—';
+        // Which Feather, and how it is wired, as the device worked it out at
+        // start-up. Firmware from before this was reported sends neither.
+        if (g('about-board')) g('about-board').innerText = state.feather
+            ? state.feather.replace('Adafruit ESP32-S3 Feather', 'Adafruit S3 Feather') : '—';
+        if (g('about-wiring')) g('about-wiring').innerText = state.feather === undefined ? '—'
+            : (state.carrier ? 'all-in-one board' : 'hand-wired') + (state.wiringSet ? ' (set by hand)' : '');
         if (g('about-source')) {
             // Source lines + size on disk — both pushed from BUILD_SLOC /
             // BUILD_SKB by tools/embed_html.py so they refresh on every build.
@@ -17022,6 +17031,8 @@
                 setInterval(maybeAutoCheckGithub, GH_AUTOCHECK_MS);
             }
         }
+        if (data.feather      !== undefined) { state.feather      = data.feather;      aboutDirty = true; }
+        if (data.wiringSet    !== undefined) { state.wiringSet    = data.wiringSet;    aboutDirty = true; }
         if (data.buildCommit  !== undefined) { state.buildCommit  = data.buildCommit;  aboutDirty = true; }
         if (data.buildDate    !== undefined) { state.buildDate    = data.buildDate;    aboutDirty = true; }
         if (data.buildTime    !== undefined) { state.buildTime    = data.buildTime;    aboutDirty = true; }

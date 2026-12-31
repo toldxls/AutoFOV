@@ -2531,7 +2531,7 @@ void drawAboutUI() {
   // ── Detail rows (label left, value right, same pattern as MEM_INFO) ──
   char buf[40];
   int ly = 132;
-  const int lStep = 22;
+  const int lStep = 20;                 // six rows since the board and its wiring are shown (was five at 22)
 
   auto row = [&](const char* label, const char* val, uint16_t valCol) {
     tft.setTextColor(themedText(COLOR_LIGHTGREY));
@@ -2561,11 +2561,13 @@ void drawAboutUI() {
   snprintf(buf, sizeof(buf), "%lu KB", (unsigned long)freeKB);
   row("Free flash:", buf, COLOR_LIGHTGREY);
 
-  // Chip identity — useful when comparing units / debugging in the field.
-  snprintf(buf, sizeof(buf), "%s rev%d", ESP.getChipModel(), ESP.getChipRevision());
-  // Truncate if needed to fit
-  if (strlen(buf) > 16) buf[16] = 0;
-  row("Chip:", buf, COLOR_LIGHTGREY);
+  // Which Feather this is and how it is wired, as start-up worked it out
+  // (boardDetect). The chip itself is an ESP32-S3 on both, so the Feather is
+  // the line that tells two instruments apart.
+  row("Board:", g_board.feather == FEATHER_UM_S3D ? "FeatherS3[D]" :
+                g_board.feather == FEATHER_ADAFRUIT_S3 ? "Adafruit S3" : "not recognised", COLOR_LIGHTGREY);
+  snprintf(buf, sizeof(buf), "%s%s", boardIsCarrier() ? "all-in-one" : "hand-wired", g_board.wiringSetting ? " (set)" : "");
+  row("Wiring:", buf, COLOR_LIGHTGREY);
 
   // ── Developer credit, set apart visually with a divider line ──
   // Pull divider up close to the last row so the Developed by / Travis Olds
@@ -3079,7 +3081,7 @@ void drawBrightnessSettingsUI() {
     ledEnabled ? themedText(COLOR_PUREGREEN) : COLOR_MAROON, themedText(TFT_WHITE));
   refreshBrightnessSettingsValues(true);
   // patched3: IR CONTROL button — opens the MJKZZ IR remote panel.
-  btnIrControl.draw(tft);
+  btnIrControl.draw(tft, boardIsCarrier() ? "RAIL" : nullptr);   // on the all-in-one board this opens the rail's own screen
   // V11: SCREEN TIMEOUTS button — opens the timeouts/theme sub-screen.
   btnScreenTimeouts.draw(tft);
   btnBrightBack.draw(tft);

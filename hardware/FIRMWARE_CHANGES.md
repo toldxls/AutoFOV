@@ -28,6 +28,11 @@ and OTA carry on as they are.
 
 ## Telling the board apart
 
+What it decided is on the **About screen**, on the dashboard and on the
+device: a Board line (Adafruit S3 Feather or FeatherS3[D]) and a Wiring line
+(hand-wired or all-in-one board, with "set by hand" if it was forced). The
+serial monitor prints the same at start-up as `[BOARD] ...`.
+
 - **Which Feather:** by its memory. 16 MB flash and 8 MB PSRAM is the
   FeatherS3[D]; 4 or 8 MB flash and 2 MB PSRAM or none is the Adafruit
   ESP32-S3 Feather. Anything else is treated as the Adafruit one and flagged.
