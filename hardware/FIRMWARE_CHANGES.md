@@ -299,6 +299,19 @@ gets two blue winks and nothing else. Teaching gives up after twenty seconds,
 and STOP pressed while another button is being taught stops the rail and
 calls the teaching off.
 
+**The remote's menu comes up by itself.** When a button on the hand remote is
+acted on, the device shows the rail's screen (the MJKZZ's three pages), but
+only from the home screen, awake or asleep: any other screen is something
+being done and is left where it is. The dashboard is told over the socket
+(`{"railRemote":1}`) and shows the same menu: the page, its six rows, the
+chosen row lit, and the state line. On a wide window it stands to the left of
+the device's screen, as tall as that screen and as wide as the room allows; on
+a narrow one or a phone it is a card at the bottom. Clicking a page or
+a row on the card moves the remote's choice there. The card goes away 45 s
+after the last button unless a stack is running, the rail is moving or home is
+being found. A code from another remote, or one that isn't set to anything,
+brings nothing up.
+
 ## The REMOTE panel and the RM4 mini
 
 The dashboard has a REMOTE panel with the MJKZZ remote's twenty buttons, laid

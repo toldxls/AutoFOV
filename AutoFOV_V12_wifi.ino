@@ -4725,6 +4725,13 @@ void wifiNotifyStackAbort() {
     wsServer.textAll("{\"stackAbort\":1}");
 }
 
+// All-in-one board: a button on the hand remote was just acted on. The
+// dashboard shows the remote's menu (it reads the rest from GET /rail).
+void wifiNotifyRailRemote() {
+    if (wsServer.count() == 0) return;
+    wsServer.textAll("{\"railRemote\":1}");
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // wifiForgetAndRestart()  —  called from handleWifiInfoTouch() in the main tab.
 //   Clears saved credentials and reboots into captive-portal mode.

@@ -2592,6 +2592,41 @@
     <style>
       #rail-panel { display:none; position:fixed; inset:0; z-index:410; background:#06120f; color:#cfe7df;
         font-family:monospace; flex-direction:column; }
+      /* The remote's menu: the MJKZZ's three pages, six rows each, the chosen row
+         lit. A card in the corner that comes up when the hand remote is used. */
+      #rail-menu { display:none; position:fixed; right:16px; bottom:16px; z-index:405; width:300px; max-width:calc(100vw - 24px);
+        background:#0d1b4a; color:#d7e0ff; font-family:monospace; border:1px solid #3a4f9a; border-radius:10px;
+        box-shadow:0 8px 28px rgba(0,0,0,0.55); padding:10px 12px 10px; box-sizing:border-box; }
+      #rail-menu.open { display:block; }
+      #rail-panel.open ~ #rail-menu { display:none; }
+      #rmn-top { display:flex; align-items:center; gap:6px; margin-bottom:8px; }
+      #rmn-top b { font-size:10px; letter-spacing:1.5px; color:#8fa2e6; margin-right:auto; }
+      .rmn-tab { cursor:pointer; user-select:none; font-size:11px; padding:3px 8px; border-radius:5px; color:#8fa2e6; border:1px solid transparent; }
+      .rmn-tab.on { color:#0d1b4a; background:#d7e0ff; font-weight:bold; }
+      #rmn-x { cursor:pointer; user-select:none; color:#8fa2e6; font-size:13px; padding:2px 6px; margin-left:2px; }
+      .rmn-row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:3px 6px; border-radius:5px;
+        font-size:15px; cursor:pointer; }
+      .rmn-row span:first-child { color:#aab8ee; }
+      .rmn-row span:last-child { text-align:right; white-space:nowrap; }
+      .rmn-row.on { background:#d7e0ff; }
+      .rmn-row.on span { color:#0d1b4a; font-weight:bold; }
+      #rmn-state { margin-top:8px; padding-top:7px; border-top:1px solid #2b3d85; font-size:11px; color:#c5d0ff; }
+      #rmn-note { font-size:10.5px; color:#8fa2e6; line-height:1.4; margin-top:3px; min-height:1.4em; }
+      #rmn-more { margin-top:6px; font-size:10.5px; color:#8fd0ff; cursor:pointer; text-decoration:underline; }
+      @media (max-width: 600px) { #rail-menu { right:12px; left:12px; width:auto; bottom:12px; } }
+      /* On a wide window it stands to the left of the device's screen, and is bigger
+         (railMenuPlace() puts it there and sizes it to the room there is). */
+      #rail-menu.beside { --k:1; padding:calc(20px * var(--k)) calc(22px * var(--k)) calc(18px * var(--k)); border-radius:14px; flex-direction:column; }
+      #rail-menu.beside.open { display:flex; }
+      #rail-menu.beside #rmn-rows { flex:1 1 auto; display:flex; flex-direction:column; justify-content:space-evenly; }
+      #rail-menu.beside #rmn-top { margin-bottom:10px; gap:8px; }
+      #rail-menu.beside #rmn-top b { font-size:max(9px, calc(13px * var(--k))); letter-spacing:2px; }
+      #rail-menu.beside .rmn-tab { font-size:max(10.5px, calc(15px * var(--k))); padding:calc(5px * var(--k)) calc(12px * var(--k)); border-radius:7px; }
+      #rail-menu.beside #rmn-x { font-size:17px; padding:2px 8px; }
+      #rail-menu.beside .rmn-row { font-size:calc(30px * var(--k)); padding:calc(10px * var(--k)) calc(14px * var(--k)); border-radius:9px; }
+      #rail-menu.beside #rmn-state { margin-top:14px; padding-top:12px; font-size:14px; }
+      #rail-menu.beside #rmn-note { font-size:12.5px; margin-top:5px; }
+      #rail-menu.beside #rmn-more { font-size:12px; margin-top:10px; }
       #rail-panel.open { display:flex; }
       #rl-head { flex:0 0 auto; display:flex; align-items:center; gap:12px; padding:9px 16px; background:#0c2b2e;
         border-bottom:1px solid #1f3a33; }
@@ -2793,6 +2828,21 @@
         </div>
 
       </div>
+    </div>
+    <!-- The remote's menu. Comes up when the hand remote is used (the device
+         says so over the socket), shows what the remote is pointing at, and
+         goes away by itself a while after the last button. Clicking a page or
+         a row moves the remote's selection there. -->
+    <div id="rail-menu">
+      <div id="rmn-top"><b>REMOTE</b>
+        <span class="rmn-tab" data-page="0" onclick="railCmd('sel:0')">Main</span>
+        <span class="rmn-tab" data-page="1" onclick="railCmd('sel:6')">Param</span>
+        <span class="rmn-tab" data-page="2" onclick="railCmd('sel:12')">Time</span>
+        <span id="rmn-x" onclick="railMenuHide()" title="Close">&#10005;</span></div>
+      <div id="rmn-rows"></div>
+      <div id="rmn-state">&mdash;</div>
+      <div id="rmn-note"></div>
+      <div id="rmn-more" onclick="railMenuHide(); railOpen();">Open the RAIL panel</div>
     </div>
 
     <!-- ===== V12: expanded vibration analyser. Lives OUTSIDE #ili9341-display
@@ -16922,6 +16972,8 @@
             vibRepLiveSid = data.sid || 0;   // /vibhist stackId must match this
         }
         if (data.stackAbort) vibRepRecording = false;
+        // All-in-one board: a button on the hand remote was just acted on.
+        if (data.railRemote) railMenuShow();
         // TEST ALERT button (device or web) — BLE-free beep confirmation.
         if (data.beep) playAlertBeeps();
 
@@ -17234,6 +17286,104 @@
         el.innerText = ask || 'Sure? Click again';
         el.dataset.armed = setTimeout(() => { delete el.dataset.armed; el.innerText = el.dataset.label; }, 3000);
     }
+    // ── The remote's menu ────────────────────────────────────────────────────
+    // The MJKZZ's controller shows three pages of six settings, with the chosen
+    // one lit; its remote moves the choice and changes the number. The board
+    // keeps the same pages, and this card shows them while the hand remote is
+    // in use. The device says when a remote button was acted on; everything
+    // shown comes from GET /rail.
+    const RAIL_MENU_PAGES = ['Main', 'Param', 'Time'];
+    const RAIL_MENU_ITEMS = ['Pos', 'Start', 'End', 'Shots', 'Step', 'Depth',
+                             'M.Step', 'Power', 'Idle', 'Pitch', 'T/Rev', 'B.Lash',
+                             'Wait', 'Hold', 'Snap', 'T.Out', 'Speed', 'Reverse'];
+    const RAIL_MENU_STAY_MS = 45000;        // how long it stays after the last remote button, with nothing going on
+    let railMenuTimer = null, railMenuLastMs = 0, railMenuBusy = false;
+    function railMenuValue(s, it) {
+        const c = s.set, amps = ma => (ma / 1000).toFixed(2) + ' A';
+        switch (it) {
+            case 0: return railUm(s.pos);
+            case 1: return railUm(s.start);
+            case 2: return railUm(s.end);
+            case 3: return String(s.shots);
+            case 4: return s.step.toFixed(3) + ' µm';
+            case 5: return railUm(s.depth);
+            case 6: return c.mstep === 1 ? 'full' : '1/' + c.mstep;
+            case 7: return amps(c.run);
+            case 8: return amps(c.idle);
+            case 9: return c.pitch + ' µm';
+            case 10: return String(c.trev);
+            case 11: return String(c.backlash);
+            case 12: return c.wait + ' ms';
+            case 13: return c.hold + ' ms';
+            case 14: return c.snap + ' ms';
+            case 15: return c.tout + ' ms';
+            case 16: return c.speed + ' µm/s';
+            case 17: return c.reverse ? 'yes' : 'no';
+        }
+        return '';
+    }
+    // Where the card goes. On a wide window: to the left of the device's screen,
+    // level with its top and as tall, as wide as the room there allows (up to 460 px). With
+    // less than 220 px to the left of the screen, or on a phone, it is the small
+    // card in the corner that the style sheet describes.
+    function railMenuPlace() {
+        const el = document.getElementById('rail-menu'), scr = document.getElementById('ili9341-display');
+        const r = scr ? scr.getBoundingClientRect() : null;
+        const gap = 20, room = r ? r.left - gap - 10 : 0;
+        if (r && window.innerWidth > 850 && room >= 220) {
+            const w = Math.min(460, Math.floor(room));
+            el.classList.add('beside');
+            el.style.width = w + 'px';
+            el.style.left = Math.round(r.left - gap - w) + 'px';
+            el.style.top = Math.round(Math.max(12, r.top)) + 'px';
+            el.style.height = Math.round(r.height) + 'px';                    // as tall as the screen beside it
+            el.style.right = 'auto'; el.style.bottom = 'auto';
+            // The lettering follows the width (--k in the style sheet), so that the longest value still fits on one line.
+            el.style.setProperty('--k', (w / 460).toFixed(3));
+        } else {
+            el.classList.remove('beside');
+            el.style.width = el.style.height = el.style.left = el.style.top = el.style.right = el.style.bottom = '';
+            el.style.removeProperty('--k');
+        }
+    }
+    window.addEventListener('resize', () => {
+        if (document.getElementById('rail-menu').classList.contains('open')) railMenuPlace();
+    });
+    function railMenuRender(s) {
+        const el = document.getElementById('rail-menu');
+        if (!el.classList.contains('open')) return;
+        railMenuPlace();                                  // (the page may have scrolled or been resized since)
+        const page = Math.min(2, s.page || 0), sel = Math.min(5, s.sel || 0);
+        el.querySelectorAll('.rmn-tab').forEach(t => t.classList.toggle('on', +t.dataset.page === page));
+        let html = '';
+        for (let r = 0; r < 6; r++) {
+            const it = page * 6 + r;
+            html += '<div class="rmn-row' + (r === sel ? ' on' : '') + '" onclick="railCmd(\'sel:' + it + '\')"><span>' +
+                    RAIL_MENU_ITEMS[it] + '</span><span>' + campickEsc(railMenuValue(s, it)) + '</span></div>';
+        }
+        railSetHtml(document.getElementById('rmn-rows'), html);
+        // While a stack runs, the rail moves or home is being found, it stays up.
+        railMenuBusy = s.phase > 0 || !!s.moving || !!(s.home && s.home.busy);
+    }
+    function railMenuShow() {
+        if (!state.carrier) return;
+        railMenuLastMs = Date.now();
+        document.getElementById('rail-menu').classList.add('open');
+        railMenuPlace();
+        railPoll();
+        if (!railMenuTimer) railMenuTimer = setInterval(railMenuTick, 400);
+    }
+    function railMenuTick() {
+        if (railMenuBusy) railMenuLastMs = Date.now();
+        if (Date.now() - railMenuLastMs > RAIL_MENU_STAY_MS) { railMenuHide(); return; }
+        // (With the RAIL panel open its own timer does the asking, and this card is hidden behind it.)
+        if (!document.getElementById('rail-panel').classList.contains('open')) railPoll();
+    }
+    function railMenuHide() {
+        document.getElementById('rail-menu').classList.remove('open');
+        if (railMenuTimer) { clearInterval(railMenuTimer); railMenuTimer = null; }
+        railMenuBusy = false;
+    }
     // What Find home says before the second click: which way the rail is about to run.
     let railHomeEnd = 0;
     function railHomeAsk() {
@@ -17291,6 +17441,7 @@
         g('rl-board').innerText = s.board + ' · ' + s.flashMB + ' MB flash · ' + s.psramMB + ' MB PSRAM';
         if (!s.carrier) { g('rl-state').innerText = 'This instrument is hand-wired: there is no rail to drive.'; return; }
         const stack = s.phase > 0;
+        railMenuRender(s);
         let st = 'Ready', col = '#9fe6cf';
         const vb = s.vib || {};                               // (firmware from before this sends no "vib")
         if (stack) {
@@ -17305,6 +17456,8 @@
         else if (s.red) { st = 'Not ready — see the checks'; col = '#ffaa00'; }
         g('rl-state').innerText = st; g('rl-state').style.color = col;
         g('rl-note').innerText = s.note || '';
+        g('rmn-state').innerText = st; g('rmn-state').style.color = col;
+        g('rmn-note').innerText = s.note || '';
         g('rl-pos').innerText = railUm(s.pos);
         g('rl-lima').classList.toggle('on', !!s.limA);
         g('rl-limb').classList.toggle('on', !!s.limB);

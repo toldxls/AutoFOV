@@ -1461,6 +1461,23 @@ void carrierBeforeRestart() {
   xSemaphoreGive(i2cMutex);
 }
 
+// A button on the hand remote was just acted on: show the remote's menu, as the
+// MJKZZ's own screen would. On the device that is the rail's screen, and only
+// from the home screen (awake or asleep): any other screen is something being
+// done, and is left where it is. The dashboard is told either way, and shows
+// the same menu as a card.
+static void railRemoteUsed() {
+  registerActivity();
+  if (isScreenSleep) {
+    if (preSleepMode == MAIN) preSleepMode = IR_CONTROL;
+    wakeScreen();
+  } else if (currentMode == MAIN) {
+    currentMode = IR_CONTROL;
+    drawIrControlUI();
+  }
+  wifiNotifyRailRemote();
+}
+
 // ───────────────────────────────────────── what the buttons and menus do ────
 static uint8_t menuItem() { return (uint8_t)(g_page * rail::ITEMS_PER_PAGE + g_sel); }
 
@@ -2012,7 +2029,8 @@ void carrierLoop() {
       } else {
         const uint8_t act = irActionFor(cmd);
         blueWink(act ? 1 : 2);
-        if (act) railAction(act); else railNote("The remote sent 0x%02X, which isn't set to anything yet.", cmd);
+        if (act) { railAction(act); railRemoteUsed(); }
+        else railNote("The remote sent 0x%02X, which isn't set to anything yet.", cmd);
       }
     }
     irLastMs = now;
