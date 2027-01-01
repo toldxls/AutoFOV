@@ -3,9 +3,9 @@
 #pragma once
 #include <pgmspace.h>
 
-#define BUILD_VERSION "12.7.88"
-#define BUILD_COMMIT  "b6fc11e"
-#define BUILD_SLOC    37953
+#define BUILD_VERSION "12.7.89"
+#define BUILD_COMMIT  "ee18d85"
+#define BUILD_SLOC    37955
 #define BUILD_SKB     2124
 #define WEB_UI_HTML_GZ_TAG "a72f4c5e"   // sha1 of the gzip blob — ETag for GET /
 
