@@ -126,7 +126,7 @@ LIP_T, LIP_H = WALL - PANEL_T - LAP_GAP, 3.6    # the bezel's lip: 2.25 mm thick
 BAY_WALL = 1.5
 BAY_Z = (-3.2, 6.9)
 BAY_JACK_TOP = 8.5          # higher round the two jacks, for a plug body up to 12 mm across
-PLUG_JACK = 12.0            # the widest 3.5 mm plug body that has to seat on either jack (check() tries it)
+PLUG_JACK = 12.0            # the widest plug body that has to seat on either jack (check() tries it)
 PLUG_USB = (13.2, 7.8)      # room for a USB-C plug's moulded body (12.35 x 6.5 at most by the standard): width, height
 
 # The four screws: M2.5 x 12 pan head, in ordinary (magnetic) steel, not stainless, because the
@@ -309,8 +309,17 @@ left_cuts_bezel = []    # from the bezel, where an opening reaches below the rim
 openings = []           # (y1, y2, top) of each notch on this edge, for the Feather's window to know what is under it
 left_cuts.append(left_notch(QT[2] - 0.3, QT[3] + 0.3, QT[5] + 0.35))                                   # the sensors' cable
 openings.append((QT[2] - 0.3, QT[3] + 0.3, QT[5] + 0.35))
-for jack in (LIMIT, CAM):                                                                               # a 3.5 mm jack's collar
-    jy, jz, jr = (jack[2] + jack[3]) / 2, 2.5, 2.5 + 0.25
+# The two jacks are not the same size (revision 2.2-S of the board): the limit jack is 3.5 mm, its
+# hole's centre 2.5 mm above the board and its collar 5 mm across; the camera jack is 2.5 mm, its
+# centre 1.6 mm up and its collar 4 mm across. Each one's own figures are used wherever a plug goes.
+def jack_hole(ref):
+    """How high a jack's centre line is above the board's top face, and its collar's radius."""
+    return (1.6, 2.0) if PART[ref]["value"].startswith("2.5") else (2.5, 2.5)
+
+
+JACK_HOLE = {id(LIMIT): jack_hole("J22"), id(CAM): jack_hole("J8")}
+for jack in (LIMIT, CAM):                                                                               # a jack's collar
+    jy, jz, jr = (jack[2] + jack[3]) / 2, JACK_HOLE[id(jack)][0], JACK_HOLE[id(jack)][1] + 0.25
     left_cuts.append(left_notch(jy - jr, jy + jr, jz) + rod_x(THROUGH_L[0], THROUGH_L[1], jy, jz, jr))
     left_cuts_bezel.append(rod_x(THROUGH_L[0], THROUGH_L[1], jy, jz, jr))          # the collar's lowest point is just below the rim
     openings.append((jy - jr, jy + jr, jz + jr))
@@ -391,8 +400,8 @@ if beam_fits and under:
 # bay stops, and at the end of the beam, which otherwise stands in a 12 mm plug's way and stops it
 # 2.5 mm short of seated. So the bay is rounded out about each jack to the plug's size, after
 # everything else, and the beam's end is left with a rounded bite out of its outer part.
-for jy in JACK_Y:
-    bay += rod_x(X_OUT_L - 1, X_BAY, jy, 2.5, PLUG_JACK / 2 + 0.2)
+for j in (LIMIT, CAM):
+    bay += rod_x(X_OUT_L - 1, X_BAY, (j[2] + j[3]) / 2, JACK_HOLE[id(j)][0], PLUG_JACK / 2 + 0.2)
 
 # ---- the right edge
 sy = (SW[2] + SW[3]) / 2
@@ -656,10 +665,10 @@ def check(tub, front, asm):
                 continue
             if v > 0.05:
                 problems.append(f"the {shell_name} cuts into the {name.replace('_', ' ')} by {v:.2f} mm3")
-    # A 3.5 mm plug with a body PLUG_JACK across, pushed fully home on each jack (its body stands on
+    # A plug with a body PLUG_JACK across, pushed fully home on each jack (its body stands on
     # the bay's floor), must meet neither shell.
     for name, j in (("limit", LIMIT), ("camera", CAM)):
-        plug = rod_x(X_OUT_L - 15, X_BAY - 0.05, (j[2] + j[3]) / 2, 2.5, PLUG_JACK / 2)
+        plug = rod_x(X_OUT_L - 15, X_BAY - 0.05, (j[2] + j[3]) / 2, JACK_HOLE[id(j)][0], PLUG_JACK / 2)
         v = overlap(tub, plug) + overlap(front, plug)
         if v > 0.05:
             problems.append(f"a {PLUG_JACK:g} mm plug body cannot seat on the {name} jack: it meets {v:.2f} mm3 of the case")

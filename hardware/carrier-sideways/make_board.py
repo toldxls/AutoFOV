@@ -1,4 +1,4 @@
-"""Generate the AutoFOV all-in-one board, revision 2.1-S (carrier.kicad_pcb):
+"""Generate the AutoFOV all-in-one board, revision 2.2-S (carrier.kicad_pcb):
 the Feather lies left to right, so that its own USB socket is on the left edge
 with everything else. This is the board. An earlier layout with the Feather
 upright was retired (../carrier/retired-upright). The circuit, the router and
@@ -85,8 +85,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # sockets fitted by hand, and the fourth pair of reviews' fixes; 2.1 an I/O
 # expander (the blue LED, the screen's reset and the charger's "agreed" line
 # on it, five spare lines on pads) and the motor driver's fault line on the
-# Feather pin the blue LED had, with the fifth review's fixes.
-REV = "2.1-S"
+# Feather pin the blue LED had, with the fifth review's fixes; 2.2 the camera
+# jack is a 2.5 mm one, as the MJKZZ's camera port is (it was 3.5 mm).
+REV = "2.2-S"
 hints = json.load(open(os.path.join(HERE, "hints.json")))
 
 
@@ -371,6 +372,11 @@ CUSTOM = {
     # The motor socket, a shrouded JST XH pattern, surface-mount, side entry:
     # four pads in a row at the back, a hold-down tab each side at the mouth.
     "XH_4_side_SMD": lambda: jlc_footprint("C7429673", "XH_4_side_SMD", body=(-6.2, -2.45, 6.2, 5.35)),
+    # The 2.5 mm camera jack (SHOU HAN PJ-242), as drawn with its mouth at the
+    # top: three pads down each side 2.9 mm from the centre line, two locating
+    # holes on it, the body 5 mm wide from 5.4 mm above the middle pads to
+    # 5.1 mm below them, and a 4 mm collar 1.5 mm long in front of that.
+    "Jack_2.5mm_PJ-242": lambda: jlc_footprint("C431536", "Jack_2.5mm_PJ-242", body=(-2.5, -6.9, 2.5, 5.1)),
     # The on/off push button, through-hole: two pins each side, two at the
     # back, and a flat plunger 2.5 mm long out of the front.
     "XKB5858_E75": lambda: jlc_header("C780035", "XKB5858_E75"),
@@ -604,13 +610,19 @@ text("antenna: no copper", (ANT[0] + ANT[2]) / 2, (ANT[1] + ANT[3]) / 2 - 0.6, 1
 # they end inside the board; one of them is over a connector on the turned
 # screen's back, which is why they are soldered from the front only.
 QT_X = -27.9                # a JST SH's mouth 0.8 mm inside the edge
-JACK_X = -HALF_W + 6.5      # a jack's body front at the edge and its 2 mm collar outside it, to go through a case wall
+JACK_X = -HALF_W + 6.5      # the 3.5 mm jack's body front at the edge and its 2 mm collar outside it, to go through a case wall
+# The 2.5 mm camera jack: its collar's end level with the 3.5 mm jack's, 1.85 mm
+# outside the edge, so that one flat case wall suits both and neither plug is
+# held off its jack. Its collar is 1.5 mm long, so the body's front face is
+# 0.35 mm outside the edge too. (The collar, 4 mm across on a centre line
+# 1.6 mm up, reaches 0.4 mm below the board's top face: it has to be outside.)
+CAM_X = -HALF_W - 1.85 + 6.9
 # The two jacks are 12.6 mm apart, so that two plug bodies fit side by side
 # (found too close by the review).
 QT_Y, LIMIT_Y, CAM_Y, USB_Y, IR_Y = -7.0, -29.6, -17.0, 28.85, 0.8
 J4 = place("J4", QT_X, QT_Y, 270)                       # the sensors' QT socket
 J22 = place("J22", JACK_X, LIMIT_Y)                     # limit switches
-J8 = place("J8", JACK_X, CAM_Y)                         # camera shutter
+J8 = place("J8", CAM_X, CAM_Y, 90)                      # camera shutter: its mouth to the left
 J21 = place("J21", MOTOR_X, MOTOR_Y, 270)               # motor: coil A on the top two pads, coil B on the bottom two
 J20 = place("J20", -HALF_W + 3.2, USB_Y, 270)           # USB-C power: the board's edge where its maker draws it, 0.5 mm behind its front face
 expect(J4, 1, QT_X + 2.0, QT_Y - 1.5)                   # GND is the top contact in this view
@@ -634,12 +646,19 @@ block_model(J21, "motor_socket", [(-6.2, -2.45, 6.2, -0.6, 0, 6.1, CREAM), (-6.2
                                   (-6.2, -0.6, 6.2, 5.35, 5.3, 6.1, CREAM), (-6.2, -0.6, -5.4, 5.35, 0.8, 5.3, CREAM),
                                   (5.4, -0.6, 6.2, 5.35, 0.8, 5.3, CREAM)]
             + [(x - 0.32, -0.6, x + 0.32, 4.6, 2.7, 3.34, METAL) for x in (-3.75, -1.25, 1.25, 3.75)])
-for jack in (J22, J8):
-    block_model(jack, "jack_3.5mm", [(-8.5, -3.0, 3.6, 3.0, 0, 5.0, BLACK)])
+block_model(J22, "jack_3.5mm", [(-8.5, -3.0, 3.6, 3.0, 0, 5.0, BLACK)])
+block_model(J8, "jack_2.5mm", [(-2.5, -5.4, 2.5, 5.1, 0, 3.2, BLACK), (-2.0, -6.9, 2.0, -5.4, 0, 3.6, BLACK)])
 expect(J21, 1, MOTOR_X + 3.8, MOTOR_Y - 3.75)
 expect(J21, 4, MOTOR_X + 3.8, MOTOR_Y + 3.75)
 expect(J20, "A5", -HALF_W + 3.2 + 4.04, USB_Y - 1.25)   # CC1
-for fp, y in ((J22, LIMIT_Y), (J8, CAM_Y)):
+# The camera jack's contacts, by its maker's numbers: the tip (6) and the first
+# ring (4) are the middle pair, the sleeve (2) and the second ring (3) the pair
+# at the mouth; the pair at the back (5, 7) are switch contacts, joined to nothing.
+expect(J8, 6, CAM_X, CAM_Y + 2.9)
+expect(J8, 4, CAM_X, CAM_Y - 2.9)
+expect(J8, 2, CAM_X - 3.7, CAM_Y - 2.9)
+expect(J8, 3, CAM_X - 3.7, CAM_Y + 2.9)
+for fp, y in ((J22, LIMIT_Y),):
     expect(fp, "T", JACK_X + 3.85, y - 3.25)            # the tip contact is the innermost of the three in a row
     # The jack's two locating pegs are 0.75 mm across. KiCad's footprint
     # gives them 1.6 mm holes, loose enough for the jack to sit crooked; the

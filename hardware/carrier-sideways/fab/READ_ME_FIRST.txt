@@ -1,4 +1,4 @@
-AutoFOV all-in-one board, revision 2.1-S: manufacturing files
+AutoFOV all-in-one board, revision 2.2-S: manufacturing files
 
 This board has not been built yet. The files are complete and consistent with
 each other. Four rounds of independent review (electrical; mechanical and
@@ -28,6 +28,20 @@ this revision first made: smaller sense resistors, for more motor current (the
 driver chip cannot hold more than the 1.35 A it already had), and leaving the
 I2C pull-ups off (they are needed when no charger is plugged in).
 
+Revision 2.2-S (1 January 2027) made the camera jack (J8) a 2.5 mm one, which is
+what the MJKZZ's camera port is, so the camera lead in use plugs straight in.
+It was a 3.5 mm jack before. The limit-switch jack (J22) is still 3.5 mm, as the
+MJKZZ's is. The new jack is wired from its maker's drawing: tip the shutter
+line, ring the focus line (open unless JP2 is bridged), sleeve the camera's
+common. An independent check of that wiring against the maker's drawing and
+the board house's footprint found it right. It also found the camera's common
+routed under the foot of one of the jack's unused switch contacts; the router
+now keeps the board under each contact's foot for that contact alone. Routed
+again; KiCad's rules find nothing new. When the boards arrive, put a meter from
+a plug's tip, ring and sleeve to the jack's pads before connecting a camera.
+The full-size drawing (carrier_1to1.pdf) is now a US Letter page with a 50 mm
+and a 2 inch check line: the A4 page it was printed small on Letter paper.
+
 What is here
   carrier_gerbers.zip   4 copper layers (front, inner 1 ground, inner 2 3.3 V, back),
                         solder mask, silkscreen, paste, outline and drill files
@@ -36,7 +50,7 @@ What is here
   drc_report.txt        KiCad's design-rule report for this exact board
   ../carrier_1to1.pdf   the board at full size, for a paper fit against the screen
 
-The board house would fit 100 parts of 45 kinds.
+The board house would fit 100 parts of 46 kinds.
 
 Before ordering
   * Order as a 4-layer board, 1.6 mm, with the inner layers in the order above, and
@@ -59,7 +73,7 @@ Before ordering
     to leave out.
   * Put this in the order's remark, because the board house publishes no rule
     about it: 'Single boards, no rails. J8 and J22 overhang the left edge by
-    1.85 mm; SW1 overhangs the right edge by 1.0 mm, its plunger by 3.5 mm.
+    1.85 mm (J8's collar reaches below the board's top face there); SW1 overhangs the right edge by 1.0 mm, its plunger by 3.5 mm.
     D24, D25, D26: cathode mark toward the upper pad, lens toward the board
     edge.' If they offer to add tooling holes, let them choose the places.
   * Choose 'plugged' vias if it can be had on Economic. About thirty vias stand
@@ -84,13 +98,16 @@ Before ordering
     may be unsoldered. Solder them by hand from the FRONT only, and leave the
     back flat there: one of them is over a connector on the screen's back. They
     are what takes the strain of the cable.
-  * Stock on 30 December 2026, from the board house's catalogue: the infrared
-    receiver 771, the power button 2,195. Everything else was in the hundreds
-    or more. The I/O expander (U4, C477924) was added the day after: 7,920.
-    Whether it can be fitted on the Economic service has to be read off the
-    order page. Do not accept a TCA9554A in its place: that one answers at
+  * Stock on 1 January 2027, from the board house's catalogue: the infrared
+    receiver 751, the 100 uF capacitor 1,099, the power button 2,175. Everything
+    else was in the thousands or more (the 2.5 mm camera jack, C431536: 19,763).
+    The catalogue lists every part, the I/O expander (U4, C477924) and the camera
+    jack included, as one the Economic service can fit.
+    Do not accept a TCA9554A in the expander's place: that one answers at
     the touch panel's I2C address.
-  * Print carrier_1to1.pdf at 100 % and lay it on the back of the real screen:
+  * Print carrier_1to1.pdf at 100 % ('Actual size', not 'Fit to page') and measure
+    the check line under the board with a ruler: it must be 50 mm. A print
+    dialog left to itself shrinks the page. Then lay it on the back of the real screen:
     the two header rows and the four holes must line up.
 
 Putting it together, in this order
@@ -110,7 +127,7 @@ Putting it together, in this order
      Cut the Feather's own pins to about 4 mm below its header plastic (they are
      6 mm as sold), or it will not seat fully in sockets this low. Seated, its
      underside is 7.5 mm above this board; the tallest thing beneath it is the
-     camera jack, 5 mm.
+     optocoupler (U1), 3.5 mm.
      Before ordering, look at the screen you have: at the firmware's present
      rotation the TOP of the picture should be at the end away from the display's
      flat cable (the end with the 8-bit header row). The whole point of this
@@ -137,7 +154,9 @@ Using it
     Leave them open while the motor firmware is being written and tested. After
     that the firmware alone decides, and the motor is off until it says otherwise.
   * The two jacks' collars stand 1.85 mm outside the left edge, to go through a case
-    wall. The motor socket is a shrouded JST XH, its mouth 0.65 mm inside the edge:
+    wall. The upper one (LIMIT) is 3.5 mm, the lower one (CAM) 2.5 mm: the same
+    sizes as the MJKZZ's two ports, so its leads plug in and cannot be swapped.
+    The camera jack's pads nearest the edge begin 0.6 mm from it. The motor socket is a shrouded JST XH, its mouth 0.65 mm inside the edge:
     try the real motor cable's plug in it before trusting that it is the right family.
   * The push button in the top right-hand corner is on/off: in is on. Out, it
     cuts everything after the fuse; only the power-delivery chip stays alive.

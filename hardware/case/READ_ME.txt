@@ -101,7 +101,8 @@ What is assumed and should be checked before or after the first print
     beam under its opening is that much thinner than the wall.
   * A USB-C plug's moulded body up to 12.4 x 6.5 mm fits both USB openings with
     0.4 mm to spare all round.
-  * A 3.5 mm plug's body up to 12 mm across seats on either jack.
+  * A plug's body up to 12 mm across seats on either jack (the limit jack is
+    3.5 mm, the camera jack 2.5 mm).
   * How hard the catch is to close and open depends on the resin. By rough
     sums it takes two or three kilograms of push, about twice the old case's.
     The test pieces include one whole end of each shell so that it can be

@@ -78,8 +78,14 @@ run "$CLI" pcb export drill --format excellon --excellon-units mm --excellon-sep
 (cd fab && zip -q -r -X carrier_gerbers.zip gerbers && rm -rf gerbers)
 
 # 6. The board at full size, for laying on the back of the real screen.
-run "$CLI" pcb export pdf --mode-single --layers "F.SilkS,F.Fab,Edge.Cuts,F.Cu" --black-and-white \
-  --output carrier_1to1.pdf carrier.kicad_pcb
+# It is drawn from a copy of the board on a US Letter sheet (the board's own
+# is A4, which a print dialog shrinks to fit Letter paper), with a 50 mm and a
+# 2 inch check line beside the board: see make_1to1.py.
+SHEET="$(mktemp -d)"
+run "$PY" make_1to1.py carrier.kicad_pcb "$SHEET/carrier_1to1.kicad_pcb"
+run "$CLI" pcb export pdf --mode-single --layers "F.SilkS,F.Fab,Edge.Cuts,F.Cu,Cmts.User" --black-and-white \
+  --output carrier_1to1.pdf "$SHEET/carrier_1to1.kicad_pcb"
+rm -rf "$SHEET"
 [ -s carrier_1to1.pdf ] || { echo "the full-size drawing was not written" >&2; exit 1; }
 
 echo "fab/ now holds:"; ls -1 fab
