@@ -224,7 +224,8 @@ rather than a wrong number.
 Copyright © 2026 Travis Olds.
 
 AutoFOV is released as **source-available** under the
-[PolyForm Noncommercial License 1.0.0](LICENSE.md). You are free to use, study,
+[AutoFOV Noncommercial License](LICENSE.md), which is the PolyForm Noncommercial
+License 1.0.0 with one phrase removed. You are free to use, study,
 modify, and share it for any **noncommercial** purpose — personal projects,
 hobby and amateur use, education, research, and noncommercial organizations.
 

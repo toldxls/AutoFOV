@@ -1,9 +1,13 @@
 Required Notice: Copyright © 2026 Travis Olds
 <https://github.com/toldxls/AutoFOV>
 
-# PolyForm Noncommercial License 1.0.0
+# AutoFOV Noncommercial License
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+These are the terms of the PolyForm Noncommercial License 1.0.0
+(<https://polyformproject.org/licenses/noncommercial/1.0.0>) with one change:
+the list under "Personal Uses" is one item shorter. Because of that change
+this is not the PolyForm license itself, and the terms below are the ones that
+apply.
 
 ## Acceptance
 
@@ -37,7 +41,7 @@ Any noncommercial purpose is a permitted purpose.
 
 ## Personal Uses
 
-Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
+Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, or amateur pursuits, without any anticipated commercial application, is use for a permitted purpose.
 
 ## Noncommercial Organizations
 
