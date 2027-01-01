@@ -311,24 +311,24 @@ for ref in ("R57", "R58", "R59"):
         for iy in range(max(0, cy(y1) - 2), min(NY - 1, cy(y2) + 2) + 1):
             for ix in range(max(0, cx(x1) - 2), min(NX - 1, cx(x2) + 2) + 1):
                 no_via[iy * NX + ix] = 1
-# The 2.5 mm camera jack (J8). Each of its contacts comes down the side of the body to a foot that
-# lies on the board and reaches in under the body toward its centre line, with only solder mask
-# between the foot and whatever copper is beneath. So on the front, the board under each foot,
-# from its pad in to 0.3 mm short of the centre line, is kept for that contact's own net; under
-# the two switch contacts, which are joined to nothing, it is kept for nobody. The router had run
-# the camera's common under the foot of the tip's switch contact, where one scratch in the mask
-# would have joined the two (found by the check of revision 2.2-S).
+# The 2.5 mm camera jack (J8). Nothing runs on the front under the middle of its body, to within
+# 0.3 mm of its side pads' inner ends, from the board's edge back to its tail pad: only the short
+# rivet stubs of its own pads, which are laid by rule below. (A track may still run under the
+# body's outer edge, in line with the side pads; the one that does is the ring's own.) A jack's contacts can have metal on the underside of the
+# body, with only solder mask between it and whatever copper is beneath; on the jack first chosen
+# the router had run the camera's common under the foot of another contact, where one scratch in
+# the mask would have joined the two (found by the check of revision 2.2-S). The two pads at the
+# mouth, which are one net, are joined on the back of the board instead.
 cam = [p for p in pads if p["ref"] == "J8" and p["num"] and not p["through"]]
 if cam:
-    axis = where["J8"][1]                               # the jack lies along x: its pads are in two rows, one each side of this
-    if any(abs(p["c"][1] - axis) < 2.0 for p in cam) or len({round(p["c"][0], 1) for p in cam}) != 3:
-        sys.exit("route.py: the camera jack is not lying along x with three pads each side; its keep-out rule needs looking at")
-    for p in cam:
-        x1, y1, x2, y2 = p["bbox"]
-        if p["c"][1] < axis:
-            mark_rect(F, x1 - 0.3, y2, x2 + 0.3, axis - 0.3, net_id.get(p["net"], NOBODY))
-        else:
-            mark_rect(F, x1 - 0.3, axis + 0.3, x2 + 0.3, y1, net_id.get(p["net"], NOBODY))
+    axis = where["J8"][1]                               # the jack lies along x
+    side = [p for p in cam if abs(p["c"][1] - axis) > 0.1]
+    tail = [p for p in cam if abs(p["c"][1] - axis) <= 0.1]
+    if not side or any(abs(p["c"][1] - axis) < 2.0 for p in side):
+        sys.exit("route.py: the camera jack is not lying along x with pads each side of its centre line; its keep-out rule needs looking at")
+    reach = min(min(abs(p["bbox"][1] - axis), abs(p["bbox"][3] - axis)) for p in side) - 0.3     # to 0.3 mm short of the pads' inner ends
+    x_back = min(p["bbox"][0] for p in tail) - 0.3 if tail else max(p["bbox"][2] for p in side) + 1.0
+    mark_rect(F, min(p["bbox"][0] for p in side) - 2.5, axis - reach, x_back, axis + reach, NOBODY)
 # The expander's spare lines are on pads meant to have wires soldered to them by hand. No other
 # net's copper comes within a millimetre of one on the front: the router ran a motor-supply track
 # 0.2 mm from the first, where a blob of solder would have put 15 V on a 5 V pin (the same review).
@@ -749,7 +749,7 @@ def attempt(first_nets):
         add_via("GND", cx(tab["c"][0] + (0 if long_y else off)), cy(tab["c"][1] + (off if long_y else 0)))
     for p in (die, tab):
         grounded.update(core_cells(p, F))
-    # A rivet for each soldered pad of the two 3.5 mm jacks: a short stub of
+    # A rivet for each soldered pad of the two jacks: a short stub of
     # copper from the pad's inner end, in under the jack's body, with a via
     # at its end. The via carries no signal anywhere; its plated barrel pins
     # the pad's copper to the board, so that a plug levered sideways has more
@@ -760,7 +760,8 @@ def attempt(first_nets):
             x1, y1, x2, y2 = p["bbox"]
             inward = 1 if where[p["ref"]][1] > p["c"][1] else -1
             end_y = (y2 if inward > 0 else y1)                  # the pad's end nearest the jack's centre line
-            vx, vy = p["c"][0], end_y + inward * 0.9
+            # (0.6 mm on the camera jack: at 0.9 the pair at its mouth would stand 0.2 mm from a locating hole)
+            vx, vy = p["c"][0], end_y + inward * (0.6 if p["ref"] == "J8" else 0.9)
             add_via(p["net"], cx(vx), cy(vy))
             steps = 12
             path = [(F, cy(p["c"][1] + (vy - p["c"][1]) * k / steps) * NX + cx(vx)) for k in range(steps + 1)]

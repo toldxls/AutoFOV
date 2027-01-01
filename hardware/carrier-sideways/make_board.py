@@ -1,4 +1,4 @@
-"""Generate the AutoFOV all-in-one board, revision 2.2-S (carrier.kicad_pcb):
+"""Generate the AutoFOV all-in-one board, revision 2.3-S (carrier.kicad_pcb):
 the Feather lies left to right, so that its own USB socket is on the left edge
 with everything else. This is the board. An earlier layout with the Feather
 upright was retired (../carrier/retired-upright). The circuit, the router and
@@ -86,8 +86,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # expander (the blue LED, the screen's reset and the charger's "agreed" line
 # on it, five spare lines on pads) and the motor driver's fault line on the
 # Feather pin the blue LED had, with the fifth review's fixes; 2.2 the camera
-# jack is a 2.5 mm one, as the MJKZZ's camera port is (it was 3.5 mm).
-REV = "2.2-S"
+# jack is a 2.5 mm one, as the MJKZZ's camera port is (it was 3.5 mm); 2.3 a
+# 2.5 mm jack the board house will fit (it would not fit the first one chosen).
+REV = "2.3-S"
 hints = json.load(open(os.path.join(HERE, "hints.json")))
 
 
@@ -372,11 +373,12 @@ CUSTOM = {
     # The motor socket, a shrouded JST XH pattern, surface-mount, side entry:
     # four pads in a row at the back, a hold-down tab each side at the mouth.
     "XH_4_side_SMD": lambda: jlc_footprint("C7429673", "XH_4_side_SMD", body=(-6.2, -2.45, 6.2, 5.35)),
-    # The 2.5 mm camera jack (SHOU HAN PJ-242), as drawn with its mouth at the
-    # top: three pads down each side 2.9 mm from the centre line, two locating
-    # holes on it, the body 5 mm wide from 5.4 mm above the middle pads to
-    # 5.1 mm below them, and a 4 mm collar 1.5 mm long in front of that.
-    "Jack_2.5mm_PJ-242": lambda: jlc_footprint("C431536", "Jack_2.5mm_PJ-242", body=(-2.5, -6.9, 2.5, 5.1)),
+    # The 2.5 mm camera jack (Korean Hroparts PJ-226-4A), as drawn with its
+    # mouth at the top: a pad each side at the mouth, a third half way back on
+    # the right, a tail pad at the back on the centre line, two locating holes
+    # on it, the body 5 mm wide and 10 mm long, and a 4 mm collar 1.6 mm long
+    # in front of that.
+    "Jack_2.5mm_PJ-226": lambda: jlc_footprint("C145820", "Jack_2.5mm_PJ-226", body=(-2.5, -7.74, 2.5, 3.86)),
     # The on/off push button, through-hole: two pins each side, two at the
     # back, and a flat plunger 2.5 mm long out of the front.
     "XKB5858_E75": lambda: jlc_header("C780035", "XKB5858_E75"),
@@ -613,10 +615,10 @@ QT_X = -27.9                # a JST SH's mouth 0.8 mm inside the edge
 JACK_X = -HALF_W + 6.5      # the 3.5 mm jack's body front at the edge and its 2 mm collar outside it, to go through a case wall
 # The 2.5 mm camera jack: its collar's end level with the 3.5 mm jack's, 1.85 mm
 # outside the edge, so that one flat case wall suits both and neither plug is
-# held off its jack. Its collar is 1.5 mm long, so the body's front face is
-# 0.35 mm outside the edge too. (The collar, 4 mm across on a centre line
-# 1.6 mm up, reaches 0.4 mm below the board's top face: it has to be outside.)
-CAM_X = -HALF_W - 1.85 + 6.9
+# held off its jack. Its collar is 1.6 mm long, so the body's front face is
+# 0.25 mm outside the edge too. (The collar is 4 mm across on a centre line
+# 2 mm up: it comes down to the board's top face and no lower.)
+CAM_X = -HALF_W - 1.85 + 7.74
 # The two jacks are 12.6 mm apart, so that two plug bodies fit side by side
 # (found too close by the review).
 QT_Y, LIMIT_Y, CAM_Y, USB_Y, IR_Y = -7.0, -29.6, -17.0, 28.85, 0.8
@@ -647,17 +649,35 @@ block_model(J21, "motor_socket", [(-6.2, -2.45, 6.2, -0.6, 0, 6.1, CREAM), (-6.2
                                   (5.4, -0.6, 6.2, 5.35, 0.8, 5.3, CREAM)]
             + [(x - 0.32, -0.6, x + 0.32, 4.6, 2.7, 3.34, METAL) for x in (-3.75, -1.25, 1.25, 3.75)])
 block_model(J22, "jack_3.5mm", [(-8.5, -3.0, 3.6, 3.0, 0, 5.0, BLACK)])
-block_model(J8, "jack_2.5mm", [(-2.5, -5.4, 2.5, 5.1, 0, 3.2, BLACK), (-2.0, -6.9, 2.0, -5.4, 0, 3.6, BLACK)])
+block_model(J8, "jack_2.5mm", [(-2.5, -6.14, 2.5, 3.86, 0, 4.0, BLACK), (-2.0, -7.74, 2.0, -6.14, 0, 4.0, BLACK)])
 expect(J21, 1, MOTOR_X + 3.8, MOTOR_Y - 3.75)
 expect(J21, 4, MOTOR_X + 3.8, MOTOR_Y + 3.75)
 expect(J20, "A5", -HALF_W + 3.2 + 4.04, USB_Y - 1.25)   # CC1
-# The camera jack's contacts, by its maker's numbers: the tip (6) and the first
-# ring (4) are the middle pair, the sleeve (2) and the second ring (3) the pair
-# at the mouth; the pair at the back (5, 7) are switch contacts, joined to nothing.
-expect(J8, 6, CAM_X, CAM_Y + 2.9)
-expect(J8, 4, CAM_X, CAM_Y - 2.9)
-expect(J8, 2, CAM_X - 3.7, CAM_Y - 2.9)
-expect(J8, 3, CAM_X - 3.7, CAM_Y + 2.9)
+# The camera jack's contacts, by its maker's numbers: the sleeve (1) and the
+# second ring (4) are the pair at the mouth, the first ring (3) is half way back
+# on the sleeve's side, the tip (2) is the tail pad at the back.
+expect(J8, 1, CAM_X - 4.44, CAM_Y - 3.25)
+expect(J8, 4, CAM_X - 4.44, CAM_Y + 3.25)
+expect(J8, 3, CAM_X - 1.74, CAM_Y - 3.25)
+# The tail pad, as the board house draws it, comes within 0.2 mm of the rear
+# locating hole. Its end nearest the hole is cut back 0.15 mm (the contact's
+# tail lies on the far part of the pad; the maker's drawing starts the pad
+# further back still).
+tail = J8.FindPadByNumber("2")
+size = tail.GetSize(pcbnew.F_Cu)
+long_x = size.x > size.y
+tail.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(size.x - mm(0.15) if long_x else size.x, size.y if long_x else size.y - mm(0.15)))
+tail.SetPosition(pcbnew.VECTOR2I(tail.GetPosition().x + mm(0.075), tail.GetPosition().y))
+expect(J8, 2, CAM_X + 4.44 + 0.075, CAM_Y)
+bb = tail.GetBoundingBox()
+if abs(pcbnew.ToMM(bb.GetWidth()) - 2.35) > 0.02 or abs(pcbnew.ToMM(bb.GetHeight()) - 1.5) > 0.02:
+    sys.exit(f"J8's tail pad came out {pcbnew.ToMM(bb.GetWidth()):.2f} x {pcbnew.ToMM(bb.GetHeight()):.2f} mm, expected 2.35 x 1.50")
+# Its two locating pegs are 0.8 mm across and its maker's drawing asks for 1.2 mm
+# holes; the board house's footprint has 1.3 mm.
+for pad in J8.Pads():
+    if pad.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:
+        pad.SetDrillSize(pcbnew.VECTOR2I(mm(1.2), mm(1.2)))
+        pad.SetSize(pcbnew.F_Cu, pcbnew.VECTOR2I(mm(1.2), mm(1.2)))
 for fp, y in ((J22, LIMIT_Y),):
     expect(fp, "T", JACK_X + 3.85, y - 3.25)            # the tip contact is the innermost of the three in a row
     # The jack's two locating pegs are 0.75 mm across. KiCad's footprint

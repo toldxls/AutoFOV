@@ -299,16 +299,19 @@ def shapes_for(ref, footprint, value, pads):
                 out.append(bx(x - 0.45, side * 3.0, x + 0.45, side * 3.12, 0.0, 1.9, TINC, TIN))
                 out.append(bx(x - 0.45, side * 3.0, x + 0.45, side * 4.2, 0.02, 0.2, TINC, TIN))
         return out
-    if footprint.startswith("Jack_2.5mm"):               # plug goes in from -y; the hole's centre is 1.6 mm up
-        out = [bx(-2.5, -5.4, 2.5, 5.1, 0.0, 3.2, HOUSING, GLOSS),
-               lying("y", -6.9, -5.4, 0, 1.6, 2.0, HOUSING, GLOSS, 1.35),                       # the collar
-               lying("y", -6.85, -2.5, 0, 1.6, 1.3, 0x060607, PLASTIC),                         # the dark of the hole
-               lying("y", -6.6, -6.0, 0, 1.6, 1.5, GOLDC, GOLD, 1.3)]                           # the sleeve contact's rim
+    if footprint.startswith("Jack_2.5mm"):               # plug goes in from -y; the hole's centre is 2 mm up
+        out = [bx(-2.5, -6.14, 2.5, 3.86, 0.0, 4.0, HOUSING, GLOSS),
+               lying("y", -7.74, -6.14, 0, 2.0, 2.0, HOUSING, GLOSS, 1.35),                     # the collar
+               lying("y", -7.7, -3.0, 0, 2.0, 1.3, 0x060607, PLASTIC),                          # the dark of the hole
+               lying("y", -7.4, -6.8, 0, 2.0, 1.5, GOLDC, GOLD, 1.3)]                           # the sleeve contact's rim
         for n, x, y in pads:
             if n and abs(x) > 2.0:                       # a contact's tab: down the side and out along the pad
                 side = math.copysign(1, x)
-                out.append(bx(side * 2.5, y - 0.5, side * 2.62, y + 0.5, 0.0, 1.4, TINC, TIN))
-                out.append(bx(side * 2.5, y - 0.5, side * 3.8, y + 0.5, 0.02, 0.2, TINC, TIN))
+                out.append(bx(side * 2.5, y - 0.5, side * 2.62, y + 0.5, 0.0, 1.6, TINC, TIN))
+                out.append(bx(side * 2.5, y - 0.5, side * 4.5, y + 0.5, 0.02, 0.2, TINC, TIN))
+            elif n:                                      # the tail at the back
+                out.append(bx(x - 0.5, 3.86, x + 0.5, 3.98, 0.0, 1.6, TINC, TIN))
+                out.append(bx(x - 0.5, 3.86, x + 0.5, y + 1.25, 0.02, 0.2, TINC, TIN))
         return out
     if footprint.startswith("USB_C_Receptacle"):         # mouth toward +y
         out = [shell("y", -3.65, 3.7, 0, 1.63, 8.94, 3.26, 0.3, STEELC, TIN),

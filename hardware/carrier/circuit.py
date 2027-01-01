@@ -85,7 +85,7 @@ SOT23 = "SOT-23"
 QT = "JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal"
 TESTPAD = "TestPoint_Pad_D1.5mm"
 JACK = "Jack_3.5mm_KoreanHropartsElec_PJ-320D-4A_Horizontal"
-JACK_25 = "Jack_2.5mm_PJ-242"          # drawn from the board house's own land pattern, in make_board.py
+JACK_25 = "Jack_2.5mm_PJ-226"          # drawn from the board house's own land pattern, in make_board.py
 
 # Board-house (LCSC / JLCPCB) part numbers. Each was looked up in JLCPCB's own
 # parts library on 2026-12-29 and the name it returned is beside it; stock was
@@ -119,7 +119,7 @@ N = {
     "330R": "C23138", "470R": "C23179",
     "QT": "C160404",                # JST SM04B-SRSS-TB(LF)(SN)
     "jack": "C95562",               # Korean Hroparts PJ-320D-4A, 3.5 mm, four contacts
-    "camera jack": "C431536",       # SHOU HAN PJ-242, 2.5 mm, four contacts and two switch contacts, 3.2 mm tall
+    "camera jack": "C145820",       # Korean Hroparts PJ-226-4A, 2.5 mm, four contacts, 4 mm tall
     # The Feather's two socket strips are fitted by hand: see SOCKET_H. (The 8.5 mm strips the
     # board house could fit were C2897375, 1x12, and C2897379, 1x16: put those numbers back in
     # J10 and J11, and SOCKET_H back to 8.5, to have them fitted again.)
@@ -153,7 +153,7 @@ def tp(netname):
 # Feather headers" are the 12 and 16 position pair). With a low socket the Feather's own pins,
 # 6 mm long as sold, have to be cut to about 4 mm or it rides high. The Feather's underside is
 # then 7.5 mm up; the tallest thing beneath it was the 3.5 mm camera jack, 5 mm, until revision 2.2-S
-# made that a 2.5 mm one, 3.2 mm tall.
+# made that a 2.5 mm one (4 mm tall, from revision 2.3-S).
 SOCKET_H = 5.0
 FEATHER_SHORT = ("BAT", "EN", "USB", "D13", "D12", "D11", "D10", "D9", "D6", "D5", "SCL", "SDA")
 FEATHER_LONG = ("RST", "3V", "pin3", "GND", "A0", "A1", "A2", "A3", "A4", "A5", "SCK", "MO", "MI", "RX", "TX", "pin16")
@@ -727,14 +727,17 @@ PARTS = {
     # the shutter line, sleeve is the camera's common. The ring is the focus
     # line. It is left open, as asked; JP2 is a solder link that joins it to
     # the tip, for a camera that wants focus closed along with the shutter.
-    # SHOU HAN PJ-242, pad numbers as its maker and the board house both give
-    # them (drawing of 2022.06.22, in reference/): 6 tip, 4 first ring, 3
-    # second ring, 2 sleeve. On a three-contact plug the second ring lands on
-    # the sleeve, so 3 is joined to 2. Pads 7 and 5 are switch contacts that
-    # rest on the tip's and the ring's springs until a plug lifts them off;
-    # they are soldered down and joined to nothing. Two unnamed locating holes.
+    # Korean Hroparts PJ-226-4A (revision 2.3-S), the 3.5 mm limit jack's
+    # maker and numbered the same way (drawing of 2013/11/11, in reference/):
+    # 1 sleeve, 2 tip, 3 first ring, 4 second ring. Pads 1 and 4 are the pair
+    # at the mouth, 3 is half way back on pad 1's side, 2 is the tail at the
+    # back. On a three-contact plug the second ring lands on the sleeve, so 4
+    # is joined to 1: whichever of that pair is which, the sleeve is on both.
+    # Two unnamed locating holes. (Revision 2.2-S had SHOU HAN's PJ-242 here,
+    # C431536. The board house lists that one as difficult to assemble and
+    # would not fit it: its collar reaches below the board's top face.)
     "J8": part("2.5 mm jack", JACK_25, N["camera jack"],
-               {6: "CAM_TIP", 4: "CAM_RING", 3: "CAM_SLEEVE", 2: "CAM_SLEEVE", 5: None, 7: None, "": None}),
+               {2: "CAM_TIP", 3: "CAM_RING", 1: "CAM_SLEEVE", 4: "CAM_SLEEVE", "": None}),
     "JP2": unfitted("SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm", {1: "CAM_TIP", 2: "CAM_RING"}),
 
     # ---------------------------------------------------------------- limit switches

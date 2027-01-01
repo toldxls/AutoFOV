@@ -43,6 +43,8 @@ import json
 import math
 import os
 import struct
+import tempfile
+import subprocess
 import sys
 
 import numpy as np
@@ -74,6 +76,28 @@ if D.get("screen_turned"):                      # the screen sits half a turn ro
     MODULE = (-MODULE[2], -MODULE[3], -MODULE[0], -MODULE[1])
     VIEW = (-VIEW[2], -VIEW[3], -VIEW[0], -VIEW[1])
 SOCKET_H, FEATHER_T = D.get("socket_h", 8.5), 1.6        # the Feather's sockets (the board says how high); its own board
+# The case can also be built as it would be on sockets of another height: case_view.html shows the
+# two side by side, and gets the other one by running this script again with CASE_SOCKET_H set.
+# The board's own drawing of the socket strips is stretched to that height and the Feather lifted.
+if os.environ.get("CASE_SOCKET_H"):
+    was, SOCKET_H = SOCKET_H, float(os.environ["CASE_SOCKET_H"])
+    Z_AT = {"b": 5, "r": 5, "h": 5, "g": 5, "c": 3, "s": 3, "t": 3}       # where each kind of solid keeps its height above the board
+
+    def lifted(shapes, dz, stretch_to=None):
+        out = []
+        for sh in shapes:
+            sh, i = list(sh), Z_AT[sh[0]]
+            if stretch_to is not None and sh[0] in ("b", "r") and sh[i] < stretch_to - 0.01 and abs(sh[i] + sh[i + 1] - stretch_to) < 0.01:
+                sh[i + 1] += dz                          # the strip's body: from the board up to its top
+            elif stretch_to is None or sh[i] >= stretch_to - 0.01:
+                sh[i] += dz                              # whatever sits on top of it
+            out.append(sh)
+        return out
+
+    for part in D["parts"]:
+        if part["ref"] in D.get("feather_pins", ()):
+            part["shapes"] = lifted(part["shapes"], SOCKET_H - was, stretch_to=was)
+    D["neighbours"]["feather"]["shapes"] = lifted(D["neighbours"]["feather"]["shapes"], SOCKET_H - was)
 Z_FEATHER = SOCKET_H + 2.5                      # the Feather's underside (its header plastic is 2.5 mm)
 FEATHER_TALLEST = 5.5                           # the tallest thing on the Feather (its battery socket), a generous guess
 F = D["neighbours"]["feather"]                  # where the middle of its USB end is, and which way it runs
@@ -311,10 +335,10 @@ left_cuts.append(left_notch(QT[2] - 0.3, QT[3] + 0.3, QT[5] + 0.35))            
 openings.append((QT[2] - 0.3, QT[3] + 0.3, QT[5] + 0.35))
 # The two jacks are not the same size (revision 2.2-S of the board): the limit jack is 3.5 mm, its
 # hole's centre 2.5 mm above the board and its collar 5 mm across; the camera jack is 2.5 mm, its
-# centre 1.6 mm up and its collar 4 mm across. Each one's own figures are used wherever a plug goes.
+# centre 2.0 mm up and its collar 4 mm across. Each one's own figures are used wherever a plug goes.
 def jack_hole(ref):
     """How high a jack's centre line is above the board's top face, and its collar's radius."""
-    return (1.6, 2.0) if PART[ref]["value"].startswith("2.5") else (2.5, 2.5)
+    return (2.0, 2.0) if PART[ref]["value"].startswith("2.5") else (2.5, 2.5)
 
 
 JACK_HOLE = {id(LIMIT): jack_hole("J22"), id(CAM): jack_hole("J8")}
@@ -732,6 +756,11 @@ def for_printing(m, face_down):
 
 
 def main():
+    if os.environ.get("CASE_VARIANT_OUT"):
+        # Asked only for this case's solids, for case_view.html's comparison: nothing is printed from it.
+        with open(os.environ["CASE_VARIANT_OUT"], "w") as f:
+            json.dump(view_data(back_shell(), bezel(), assembly()), f)
+        return
     tub, front, ring = back_shell(), bezel(), spacer()
     asm = assembly()
     problems = check(tub, front, asm)
@@ -934,10 +963,11 @@ def write_socket_picture(tub, front, asm):
     print("  case_sockets.png")
 
 
-def write_view(tub, front, asm):
+def view_data(tub, front, asm):
+    """This case and what it is built round, as case_view.html wants them."""
     def pack(m, colour, name, group, finish=0):
         # each corner once, then three corner numbers a triangle, squeezed with gzip: a quarter of
-        # the size of writing every triangle out in full, which keeps the page under 1 MB
+        # the size of writing every triangle out in full
         mesh = right_handed(m).to_mesh()
         v = np.asarray(mesh.vert_properties, dtype=np.float32)[:, :3]
         t = np.asarray(mesh.tri_verts, dtype=np.uint32)
@@ -950,13 +980,35 @@ def write_view(tub, front, asm):
               pack(asm["screen_board"], 0x101013, "Screen's board", "board"), pack(asm["module"], 0x0c0d10, "Display", "board", 1),
               pack(asm["picture"], 0x24324a, "Picture area", "board", 1),
               pack(asm["screws"], 0xb4b8bf, "Screws", "board", 2), pack(asm["rings"], 0xd9d3bf, "Spacer rings", "board")]
-    info = {"pieces": pieces, "size": [2 * OX, 2 * OY, Z_BACK_OUT - Z_FRONT], "z": [Z_FRONT, Z_BACK_OUT]}
+    return {"socket": SOCKET_H, "label": f"{'Low' if SOCKET_H < 6.5 else 'Normal'} sockets, {SOCKET_H:g} mm",
+            "pieces": pieces, "size": [round(2 * OX, 2), round(2 * OY, 2), round(Z_BACK_OUT - Z_FRONT, 2)], "z": [Z_FRONT, Z_BACK_OUT]}
+
+
+OTHER_SOCKET_H = 5.0 if SOCKET_H > 6.5 else 8.5     # the height to compare with: ordinary sockets are 8.5 mm, low ones 5
+
+
+def write_view(tub, front, asm):
+    this = view_data(tub, front, asm)
+    # The same case on the other sockets, built by this script run again; only to look at.
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "other.json")
+        env = dict(os.environ, CASE_SOCKET_H=str(OTHER_SOCKET_H), CASE_VARIANT_OUT=out)
+        done = subprocess.run([sys.executable, os.path.abspath(__file__)], env=env, capture_output=True, text=True)
+        if done.returncode != 0 or not os.path.exists(out):
+            sys.exit("the case on the other sockets could not be built:\n" + done.stdout + done.stderr)
+        other = json.load(open(out))
+    for mine, theirs in zip(this["pieces"], other["pieces"]):
+        if mine["data"] == theirs["data"]:              # the same solid either way: kept once
+            theirs.clear()
+            theirs["same"] = True
+    info = {"variants": sorted([this, other], key=lambda v: v["socket"]), "built": SOCKET_H}
     page = open(os.path.join(HERE, "case_page.html")).read()
     three = open(os.path.join(HERE, "..", "carrier", "vendor", "three.min.js")).read()
     page = page.replace("/*__THREE_GZ__*/", base64.b64encode(gzip.compress(three.encode(), 9, mtime=0)).decode()).replace("/*__DATA__*/", json.dumps(info, separators=(",", ":")))
     with open(os.path.join(HERE, "case_view.html"), "w") as f:
         f.write(page)
-    print(f"  case_view.html: {os.path.getsize(os.path.join(HERE, 'case_view.html')) // 1024} KB")
+    print(f"  case_view.html: {os.path.getsize(os.path.join(HERE, 'case_view.html')) // 1024} KB "
+          f"(with the same case on {OTHER_SOCKET_H:g} mm sockets to compare: {other['size'][2]:.1f} mm deep against {this['size'][2]:.1f})")
 
 
 if __name__ == "__main__":

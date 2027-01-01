@@ -4,11 +4,17 @@
 <style>
   html, body { margin:0; height:100%; background:#14161a; color:#e8eaee; font:14px/1.45 system-ui, -apple-system, sans-serif; overflow:hidden; }
   #c { position:absolute; inset:0; width:100%; height:100%; display:block; }
-  #bar { position:absolute; left:12px; top:12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  #bar { position:absolute; left:12px; top:12px; right:416px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   button { background:#1d2027; color:#e8eaee; border:1px solid #333845; border-radius:7px; padding:6px 11px; font:inherit; cursor:pointer; }
   button.on { background:#2b3a5c; border-color:#48629a; }
   label { background:#1d2027; border:1px solid #333845; border-radius:7px; padding:5px 11px; display:flex; gap:8px; align-items:center; }
-  #note { position:absolute; left:12px; bottom:12px; max-width:560px; background:rgba(20,22,26,.85); padding:8px 11px; border-radius:7px; color:#aab0bc; }
+  #foot { position:absolute; left:12px; bottom:12px; right:12px; pointer-events:none; }
+  #note { max-width:560px; background:rgba(20,22,26,.85); padding:8px 11px; border-radius:7px; color:#aab0bc; }
+  .seg { display:flex; } .seg button { border-radius:0; margin-left:-1px; } .seg button:first-child { border-radius:7px 0 0 7px; margin-left:0; } .seg button:last-child { border-radius:0 7px 7px 0; }
+  #size { position:fixed; right:12px; top:12px; width:380px; box-sizing:border-box; background:rgba(20,22,26,.85); border:1px solid #333845; padding:9px 12px; border-radius:7px; }
+  /* on a narrow window the size box goes down beside the note, and the buttons get the whole width */
+  @media (max-width: 900px) { #bar { right:12px; } #size { position:static; width:auto; max-width:560px; margin-bottom:8px; } }
+  #size b { color:#fff; } #size table { border-collapse:collapse; margin:4px 0 6px; } #size td { padding:1px 12px 1px 0; white-space:nowrap; } #size tr.cur td { color:#fff; } #size .dim { color:#aab0bc; }
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="bar">
@@ -16,8 +22,10 @@
   <label>Pull apart <input id="apart" type="range" min="0" max="1" step="0.01" value="0"></label>
   <button id="vFront">Screen side</button><button id="vBack">Back</button><button id="vLeft">Sockets</button><button id="vRight">Button</button>
   <button id="clip">Cut in half</button>
+  <span class="seg" id="sockets"></span>
+  <button id="ghost">Outline of the other</button>
 </div>
-<div id="note">Drag to turn, scroll to zoom, right-drag to slide. The case as it would print, on the board it is built round.</div>
+<div id="foot"><div id="size"></div><div id="note">Drag to turn, scroll to zoom, right-drag to slide. The case as it would print, on the board it is built round. The two socket buttons show the same case on low Feather sockets and on ordinary ones; only the low one is written out to print.</div></div>
 <script>
 // The 3D library is stored squeezed (gzip, then base64) to keep this page small; it is unpacked
 // here and the page's own code runs once it is ready.
@@ -37,10 +45,15 @@ const lamp = new THREE.DirectionalLight(0xffffff, 0.65); camera.add(lamp); lamp.
 const fill = new THREE.DirectionalLight(0xffffff, 0.25); fill.position.set(1, -1, 0.6); scene.add(fill);
 const cut = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);          // hides everything at x > 0 when switched on
 const FINISH = [{ roughness:0.75, metalness:0 }, { roughness:0.25, metalness:0 }, { roughness:0.4, metalness:0.9 }];
-const groups = { back:new THREE.Group(), bezel:new THREE.Group(), board:new THREE.Group() };
-Object.values(groups).forEach(g => scene.add(g));
+// The case is here twice: on the Feather sockets the board is drawn with, and on the other height
+// (low 5 mm strips, or ordinary 8.5 mm ones). One is shown at a time; the other can be laid over it
+// as a faint outline, to see how much deeper or shallower it is.
+const V = D.variants;
+let cur = Math.max(0, V.findIndex(v => v.socket === D.built)), ghost = false;
+const shown = { back:true, bezel:true, board:true };
+const sets = V.map(() => { const g = { back:new THREE.Group(), bezel:new THREE.Group(), board:new THREE.Group() }; Object.values(g).forEach(x => scene.add(x)); return g; });
 // Each piece is stored as its corners and three corner numbers a triangle, squeezed with gzip.
-async function unpack(p) {
+async function unpack(p, vi) {
   const raw = atob(p.data), bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const buf = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
@@ -50,13 +63,31 @@ async function unpack(p) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(flat, 3)); geo.computeVertexNormals();
   const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial(Object.assign({ color:p.colour, side:THREE.DoubleSide, clippingPlanes:[] }, FINISH[p.finish])));
-  groups[p.group].add(m);
+  sets[vi][p.group].add(m);
 }
-const loaded = Promise.all(D.pieces.map(unpack));
+// A piece that is the same on either sockets is stored once, with the other case.
+const loaded = Promise.all(V.flatMap((v, vi) => v.pieces.map((p, pi) => unpack(p.same ? V[1 - vi].pieces[pi] : p, vi))));
+// Which case is shown, and how: the chosen one solid; the other hidden, or its two shells faint.
+function show() {
+  sets.forEach((g, vi) => {
+    const mine = vi === cur;
+    g.back.visible = shown.back && (mine || ghost); g.bezel.visible = shown.bezel && (mine || ghost); g.board.visible = shown.board && mine;
+    [g.back, g.bezel].forEach(x => x.traverse(o => { if (o.material) { o.material.transparent = !mine; o.material.opacity = mine ? 1 : 0.35; o.material.depthWrite = mine; o.material.needsUpdate = true; } }));
+  });
+  [...$("sockets").children].forEach((b, i) => b.classList.toggle("on", i === cur));
+  $("ghost").classList.toggle("on", ghost);
+  const a = V[cur], b = V[1 - cur], d = a.size[2] - b.size[2], mm = n => n.toFixed(1);
+  $("size").innerHTML = "<b>Case size</b> <span class=dim>(wide × tall × deep)</span><table>" +
+    V.map((v, i) => `<tr class="${i === cur ? "cur" : ""}"><td>${v.label}</td><td>${mm(v.size[0])} × ${mm(v.size[1])} × <b>${mm(v.size[2])}</b> mm</td></tr>`).join("") + "</table>" +
+    (Math.abs(d) < 0.05 ? "The two come out the same size." :
+      `On ${a.label.toLowerCase().replace(",", " of")} the case is <b>${mm(Math.abs(d))} mm ${d < 0 ? "thinner" : "deeper"}</b>. Only the depth changes: the extra is all behind the board, where the Feather stands ${d < 0 ? "lower" : "higher"}.`);
+}
+V.forEach((v, i) => { const b = document.createElement("button"); b.textContent = v.label; b.onclick = () => { cur = i; show(); }; $("sockets").appendChild(b); });
+$("ghost").onclick = () => { ghost = !ghost; show(); };
 // The model's z runs from the screen (negative) to the back; show it with the screen up or down as the view asks.
 // It is used with the screen toward you and its sockets on your left, which puts the screen's SPI row
 // at the top: the views below are set up that way round.
-const view = { theta:Math.PI + 0.5, phi:Math.PI - 1.0, r:240, target:new THREE.Vector3(0, 0, (D.z[0] + D.z[1]) / 2) };
+const view = { theta:Math.PI + 0.5, phi:Math.PI - 1.0, r:240, target:new THREE.Vector3(0, 0, (V[cur].z[0] + V[cur].z[1]) / 2) };
 function place() {
   const { theta, phi, r, target } = view;
   camera.position.set(target.x + r * Math.sin(phi) * Math.sin(theta), target.y - r * Math.sin(phi) * Math.cos(theta), target.z + r * Math.cos(phi));
@@ -77,28 +108,32 @@ canvas.addEventListener("pointermove", e => {
   } else { view.theta += dx * 0.008; view.phi = Math.min(Math.PI - 0.02, Math.max(0.02, view.phi + dy * 0.008)); }
 });
 canvas.addEventListener("wheel", e => { e.preventDefault(); view.r = Math.min(700, Math.max(25, view.r * Math.exp(e.deltaY * 0.0012))); }, { passive:false });
-function apart(t) { groups.back.position.z = 45 * t; groups.bezel.position.z = -30 * t; }
+function apart(t) { sets.forEach(g => { g.back.position.z = 45 * t; g.bezel.position.z = -30 * t; }); }
 $("apart").oninput = e => apart(+e.target.value);
-[["bBack", "back"], ["bBezel", "bezel"], ["bBoard", "board"]].forEach(([id, g]) => $(id).onclick = () => { groups[g].visible = !groups[g].visible; $(id).classList.toggle("on", groups[g].visible); });
+[["bBack", "back"], ["bBezel", "bezel"], ["bBoard", "board"]].forEach(([id, g]) => $(id).onclick = () => { shown[g] = !shown[g]; $(id).classList.toggle("on", shown[g]); show(); });
 $("vFront").onclick = () => { view.theta = Math.PI; view.phi = Math.PI - 0.3; };
 $("vBack").onclick = () => { view.theta = Math.PI; view.phi = 0.3; };
 $("vLeft").onclick = () => { view.theta = -Math.PI / 2; view.phi = Math.PI - 1.2; };
 $("vRight").onclick = () => { view.theta = Math.PI / 2; view.phi = Math.PI - 1.2; };
 let halved = false;
 $("clip").onclick = () => { halved = !halved; $("clip").classList.toggle("on", halved); scene.traverse(o => { if (o.material) { o.material.clippingPlanes = halved ? [cut] : []; o.material.needsUpdate = true; } }); };
-// #look=turn,tilt,distance,x,y,z  and  #set=apart:0.6,hide:bezel+board,cut:1   (both may be given, joined by &)
+// #look=turn,tilt,distance,x,y,z  and  #set=apart:0.6,hide:bezel+board,cut:1,sockets:8.5,ghost:1   (both may be given, joined by &)
 loaded.then(() => decodeURIComponent(location.hash.slice(1)).split("&").forEach(part => {
   const [k, v] = part.split("=");
   if (k === "look") { const n = v.split(",").map(Number); view.theta = n[0]; view.phi = n[1]; view.r = n[2]; view.target.set(n[3] || 0, n[4] || 0, n[5] || 0); }
   if (k === "set") v.split(",").forEach(item => {
     const [name, val] = item.split(":");
     if (name === "apart") { $("apart").value = val; apart(+val); }
-    if (name === "hide") val.split("+").forEach(g => { if (groups[g]) groups[g].visible = false; });
+    if (name === "hide") val.split("+").forEach(g => { if (g in shown) { shown[g] = false; $({ back:"bBack", bezel:"bBezel", board:"bBoard" }[g]).classList.remove("on"); } });
+    if (name === "sockets") { const i = V.findIndex(v => v.socket === +val); if (i >= 0) cur = i; }
+    if (name === "ghost") ghost = val === "1";
     if (name === "cut") $("clip").onclick();
     if (name === "cutat") cut.constant = +val;
     if (name === "cutaxis") cut.normal.set(val === "y" ? 0 : -1, val === "y" ? -1 : 0, 0);
   });
+  show();
 }));
+loaded.then(show);
 resize();
 (function loop() { place(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
 })();

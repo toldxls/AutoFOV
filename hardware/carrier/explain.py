@@ -274,9 +274,8 @@ PARTS = {
     "R3": ("Optocoupler resistor", "A 1 k resistor.", "Sets the current through the optocoupler's LED."),
     "R37": ("Shutter line pull-down", "A 100 k resistor to ground.",
             "Stops a floating pin from firing the camera while the Feather is starting up."),
-    "J8": ("Camera jack", "A 2.5 mm jack, the size of the MJKZZ's camera port, 3.2 mm tall. Each of its four wired solder pads has a "
-           "short stub to a via beside it, as a rivet against a levered plug; the two pads at the back are switch contacts, "
-           "soldered down and joined to nothing.",
+    "J8": ("Camera jack", "A 2.5 mm jack, the size of the MJKZZ's camera port, 4 mm tall. Each of its four solder pads has a "
+           "short stub to a via beside it, as a rivet against a levered plug.",
            "The shutter cable to the camera plugs in here: tip is the shutter line, sleeve is the camera's common."),
     "JP2": ("Focus link", "Two solder pads, open as the board arrives.",
             "Bridging them joins the camera's focus line to the shutter line, for a camera that wants both "

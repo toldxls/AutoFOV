@@ -1,42 +1,42 @@
 ** Drc report for carrier.kicad_pcb **
-** Created on 2027-01-01T11:07:56 **
+** Created on 2027-01-01T11:57:51 **
 ** Report includes: Errors, Warnings, Exclusions **
 
 ** Found 10 DRC violations **
 [courtyards_overlap]: Courtyards overlap
     Rule: board setup constraints courtyard; error
-    @(125.8700 mm, 61.9000 mm): Footprint J1
-    @(178.5750 mm, 61.9000 mm): Footprint H2
-[courtyards_overlap]: Courtyards overlap
-    Rule: board setup constraints courtyard; error
-    @(125.8700 mm, 61.9000 mm): Footprint J1
-    @(121.4250 mm, 61.9000 mm): Footprint H1
+    @(125.8700 mm, 138.1000 mm): Footprint J2
+    @(121.4250 mm, 138.1000 mm): Footprint H3
 [courtyards_overlap]: Courtyards overlap
     Rule: board setup constraints courtyard; error
     @(125.8700 mm, 138.1000 mm): Footprint J2
     @(178.5750 mm, 138.1000 mm): Footprint H4
 [courtyards_overlap]: Courtyards overlap
     Rule: board setup constraints courtyard; error
-    @(125.8700 mm, 138.1000 mm): Footprint J2
-    @(121.4250 mm, 138.1000 mm): Footprint H3
+    @(125.8700 mm, 61.9000 mm): Footprint J1
+    @(121.4250 mm, 61.9000 mm): Footprint H1
+[courtyards_overlap]: Courtyards overlap
+    Rule: board setup constraints courtyard; error
+    @(125.8700 mm, 61.9000 mm): Footprint J1
+    @(178.5750 mm, 61.9000 mm): Footprint H2
 [via_dangling]: Via is not connected or connected on only one layer
     Local override; warning
-    @(120.1000 mm, 81.9000 mm): Via [CAM_SLEEVE] on F.Cu - B.Cu
+    @(129.2000 mm, 81.7000 mm): Via [CAM_TIP] on F.Cu - B.Cu
 [via_dangling]: Via is not connected or connected on only one layer
     Local override; warning
-    @(120.1000 mm, 84.1000 mm): Via [CAM_SLEEVE] on F.Cu - B.Cu
-[via_dangling]: Via is not connected or connected on only one layer
-    Local override; warning
-    @(123.8000 mm, 81.9000 mm): Via [CAM_RING] on F.Cu - B.Cu
-[via_dangling]: Via is not connected or connected on only one layer
-    Local override; warning
-    @(123.8000 mm, 84.1000 mm): Via [CAM_TIP] on F.Cu - B.Cu
+    @(122.9000 mm, 81.6000 mm): Via [CAM_RING] on F.Cu - B.Cu
 [via_dangling]: Via is not connected or connected on only one layer
     Local override; warning
     @(125.1000 mm, 69.3000 mm): Via [LIM_B_IN] on F.Cu - B.Cu
 [via_dangling]: Via is not connected or connected on only one layer
     Local override; warning
     @(129.1000 mm, 69.3000 mm): Via [LIM_A_IN] on F.Cu - B.Cu
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(120.2000 mm, 84.4000 mm): Via [CAM_SLEEVE] on F.Cu - B.Cu
+[via_dangling]: Via is not connected or connected on only one layer
+    Local override; warning
+    @(120.2000 mm, 81.6000 mm): Via [CAM_SLEEVE] on F.Cu - B.Cu
 
 ** Found 0 unconnected pads **
 

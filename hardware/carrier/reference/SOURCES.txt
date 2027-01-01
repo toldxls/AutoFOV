@@ -14,7 +14,7 @@ Not in the repository (other people's documents; fetch them again if they are wa
   TPS6293x_datasheet_SLUSEA4D.pdf         the 5 V converter: Texas Instruments
   CH224_datasheet_V2.1.pdf                the USB power-delivery chip: WCH
   TSOP752_datasheet.pdf                   the infrared receiver: Vishay
-  PJ-242_2.5mm_jack_SHOUHAN.pdf           the 2.5 mm camera jack: SHOU HAN, from the board house's page for C431536
+  PJ-226_2.5mm_jack_Hroparts.pdf          the 2.5 mm camera jack: Korean Hroparts, from the board house's page for C145820
   MJKZZ_StackRail_IR_user_manual.pdf      the controller this board replaces: mjkzz.com, support page
   UM_FeatherS3D_pinout.jpg                Unexpected Maker's pinout card for the FeatherS3[D]
   UM_FeatherS31D_pinout.png               and for the FeatherS31[D]: unexpectedmaker.com
