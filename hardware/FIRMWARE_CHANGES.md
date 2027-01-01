@@ -155,6 +155,50 @@ travel is pressed.
   measured it uses the Wait setting. If the wait in use is too short the
   monitor sees the rig still moving at the shutter and reports its longest
   time, so the next stack waits longer.
+- **Wait can run until the rig is still** (the third choice of "Wait comes
+  from"). A picture is taken once the Wait is over and the vibration has
+  stayed under the "still" line for a quarter of a second. The quiet spell is
+  counted through the Wait as well, so a rig that is already still is not held
+  back. Otherwise the stack holds at that place and the panel says "waiting
+  for vibration to settle", with the seconds; STOP works throughout. If it
+  never settles, the picture is taken anyway after "Give up waiting after"
+  (60 s to start with) and counted as taken while shaking, so that a stack
+  left alone can't hang for ever.
+- **The "still" line in use** is the setting (3 mg to start with), or a
+  quarter over what the rig reads at rest if that is higher (`RestLevel`: the
+  quietest five-second average of the last minute). The sensor has noise of
+  its own, about 2 mg on this reading, and a line under it would never be met.
+  The panel shows the rest level and the line in use.
+- **A shaken picture can be taken again** ("Retake a shaken picture", off to
+  start with). If the vibration went over the "shaken" mark while the shutter
+  was open or during Hold, the same picture is taken again from the same
+  place, twice at most; the bad one stays in the set for the stacker to drop.
+  The mark is the "Shaken is over" line, or three times what an exposure in
+  this stack usually reaches if that is more, so that a camera's own shutter,
+  which shakes every exposure alike, doesn't count. The first picture of a
+  stack is never retaken: there is nothing yet to call usual. The stack's
+  closing note says how many were retaken, how many were taken while shaking
+  and how long was spent waiting.
+- **What both go by** is a quick reading the vibration task now publishes
+  (`vibFastRms`, in the main tab): the RMS over the last tenth of a second of
+  everything the accelerometer feels but gravity, the worst such tenth since
+  the sensor was last read (every 30 ms). The monitor's other levels come from
+  its spectrum, over more than a second, which is too slow to hold a shutter
+  on. If the monitor is not running (no accelerometer, or it is idle) a stack
+  runs on the numbers alone and says so.
+- **Whether the reading is fresh is judged at every picture**, not once at
+  START. Starting a stack wakes the accelerometer if it had gone idle. If the
+  reading stops part-way the stack carries on as if all were still, and says
+  so once.
+- **Pictures that were held back, and retakes, are kept out of the suggested
+  wait** the monitor works out from each stack: the moment before them says
+  nothing about how long the rig takes to settle after a move.
+- **The two lines start as guesses** (3 mg and 8 mg). The quick reading is not
+  band-limited, so the sensor's own noise is in it: set both by watching
+  "Vibration now" on the real rig. The logic (`rail::LiveWait` and the sequencer) is in
+  `carrier_core.h` and tested there; none of it has run with a real sensor.
+- **Only on this board.** On the hand-wired instrument the MJKZZ fires the
+  camera and cannot be paused, so the monitor there still only watches.
 - **Two settings it does not have:** top speed, and "turn the other way".
 - **Not carried over:** the flash/light output (L.On, L.Dur) and the focus
   line, because the board has neither.
@@ -386,9 +430,6 @@ Do these in order. Keep the RUN link (JP3) **open** until step 6.
 - **A second I2C bus** on the FeatherS3[D]'s own QT socket, for add-on sensors
   (a BME680, say) that should not share the bus the instrument depends on.
 
-- **Waiting for the rig to be still, live.** "Wait comes from the vibration
-  monitor" uses the settle time measured on earlier stacks. It does not watch
-  the accelerometer during the wait and fire the moment things are quiet.
 - **Sleeping by itself.** Sleep is only ever asked for. The screen's own dim
   and sleep timers still just turn the backlight off, with WiFi up.
 - **Whether the Adafruit Feather on this board is worth supporting.** It is

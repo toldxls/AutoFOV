@@ -154,6 +154,15 @@ static bool     g_homeWasHomed = false;           // the rail was already homed 
 static int32_t  g_homeShiftTicks = 0;             // how far this homing's 0 is from the 0 before it
 static uint8_t  g_stackEnd = 0;                   // how the last stack ended, until the shutter watcher takes it: 1 finished, 2 stopped
 static uint16_t g_waitInUse = 0;                  // the Wait the running stack was started with
+// Watching the vibration while a stack runs (rail::LiveWait): the line for
+// "still", the line for "strong", how long to wait before shooting anyway, and
+// whether to take a shaken picture again. Kept in NVS "rail" beside the other
+// settings. Waiting for stillness itself is the third choice of "Wait comes from".
+static rail::LiveWait g_live;
+static const uint32_t VIB_FAST_STALE_MS = 500;    // the quick reading older than this means the vibration monitor is off
+static rail::RestLevel g_rest;                    // what the quick reading shows with the rig at rest
+static bool     g_fireUnusual = false;            // the picture just fired came after a wait for stillness, or is a retake
+static bool     g_vibLostNoted = false;           // this stack has already said that the reading stopped
 enum : uint8_t { END_RESTART = 0, END_POWER_CYCLE = 1, END_SLEEP = 2 };
 static uint8_t  g_endHow = END_RESTART;           // what the next deliberate restart is to be instead
 static esp_timer_handle_t g_qtTimer = nullptr;
@@ -232,6 +241,11 @@ struct RailSnap {
   uint8_t  homeEnd, homing;
   bool     homed, guardSet;
   int32_t  guard;
+  bool     vibOk, waitStill;          // the vibration monitor is running; the stack is holding a picture back until the rig is still
+  uint32_t vibNow, heldMs;            // the quick reading, mg x 100; how long this picture has been held back
+  uint32_t vibRest;                   // what it reads with the rig at rest (RestLevel::NONE until known)
+  uint16_t retaken, forced;
+  rail::LiveWait live;
   rail::Settings set;
   uint16_t ir[rail::ACT_COUNT];
   uint8_t  ckState[CK_COUNT];
@@ -886,12 +900,18 @@ struct RailPrefs { uint32_t magic; rail::Settings set; int32_t stepTicks; uint16
 
 static void railLoadPrefs() {
   g_set = rail::defaults();
+  g_live = rail::LiveWait();
   g_job = rail::Job();
   irDefaultCodes(g_irCode);
   Preferences p;
   if (!p.begin("rail", true)) return;
   RailPrefs rp;
   g_irAddr = p.getUShort("addr", 0xFF00);
+  g_live.retake = p.getBool("vgRetake", false);
+  g_live.stillLevel = p.getUInt("vgStill", g_live.stillLevel);
+  g_live.strongLevel = p.getUInt("vgStrong", g_live.strongLevel);
+  g_live.maxExtraMs = p.getUInt("vgMax", g_live.maxExtraMs);
+  rail::sanitise(g_live);
   if (p.getBytes("prefs", &rp, sizeof rp) == sizeof rp && rp.magic == RAIL_PREFS_MAGIC) {
     g_set = rp.set;
     rail::sanitise(g_set);
@@ -909,6 +929,11 @@ static void railSavePrefs() {
   if (p.begin("rail", false)) {
     p.putBytes("prefs", &rp, sizeof rp);
     if (p.getUShort("addr", 0xFF00) != g_irAddr) p.putUShort("addr", g_irAddr);   // the remote's address, kept beside the settings
+    // (each only when it has changed: every write is a little wear on the flash)
+    if (p.getBool("vgRetake", false) != g_live.retake)         p.putBool("vgRetake", g_live.retake);
+    if (p.getUInt("vgStill", 0) != g_live.stillLevel)          p.putUInt("vgStill", g_live.stillLevel);
+    if (p.getUInt("vgStrong", 0) != g_live.strongLevel)        p.putUInt("vgStrong", g_live.strongLevel);
+    if (p.getUInt("vgMax", 0) != g_live.maxExtraMs)            p.putUInt("vgMax", g_live.maxExtraMs);
     p.end();
   }
   g_prefsDirty = false;
@@ -1442,7 +1467,7 @@ static uint8_t menuItem() { return (uint8_t)(g_page * rail::ITEMS_PER_PAGE + g_s
 // A stack that is running ends here and now, unfinished.
 static void stackAbort() {
   // Stopped on the way back to Start, with every picture taken, it still counts as finished.
-  if (g_seq.running()) g_stackEnd = (g_seq.shot >= g_seq.job.shots) ? 1 : 2;
+  if (g_seq.running()) g_stackEnd = (g_seq.made >= g_seq.job.shots) ? 1 : 2;   // (made, not shot: a retake of the last picture under way still has them all)
   g_seq.abort();
   mjkzzStackActive = false;
 }
@@ -1487,14 +1512,44 @@ bool railStartStack() {
   rail::Settings use = g_set;
   use.waitMs = g_waitInUse = rail::waitInUse(g_set, vibSuggestedWait.load());
   g_stackEnd = 0;
-  g_seq.start(g_job, use);
+  // Watching the vibration needs an accelerometer. Whether its reading is
+  // fresh is judged at every picture, not here: after half an hour with
+  // nothing happening the accelerometer is asleep, and it takes a moment to
+  // wake. registerActivity() is what wakes it, and the first Wait gives it time.
+  registerActivity();
+  rail::LiveWait live = g_live;
+  live.waitStill = g_set.autoWait == 2 && imuPresent;
+  live.retake = g_live.retake && imuPresent;
+  g_vibLostNoted = false;
+  g_fireUnusual = false;
+  g_seq.start(g_job, use, live);
   mjkzzStackActive = true;
-  if (g_set.autoWait && use.waitMs != g_set.waitMs)
+  if ((g_set.autoWait == 2 || g_live.retake) && !imuPresent)
+    railNote("Stack started: %u shots. There is no accelerometer, so nothing waits for stillness and nothing is retaken.", (unsigned)g_job.shots);
+  else if (live.waitStill)
+    railNote("Stack started: %u shots. Each waits %u ms, then for the rig to be still%s.", (unsigned)g_job.shots, (unsigned)use.waitMs, live.retake ? "; a shaken picture is taken again" : "");
+  else if (live.retake)
+    railNote("Stack started: %u shots, about %lu s. A shaken picture is taken again.", (unsigned)g_job.shots, (unsigned long)rail::stackSeconds(g_job, use));
+  else if (g_set.autoWait == 1 && use.waitMs != g_set.waitMs)
     railNote("Stack started: %u shots, about %lu s. Wait is %u ms, as measured.", (unsigned)g_job.shots, (unsigned long)rail::stackSeconds(g_job, use), (unsigned)use.waitMs);
   else
     railNote("Stack started: %u shots, about %lu s.", (unsigned)g_job.shots, (unsigned long)rail::stackSeconds(g_job, use));
   return true;
 }
+
+// The vibration monitor's quick reading (mg x 100). False if the monitor is not running.
+static bool vibLevel(uint32_t& level) {
+  level = vibFastRms.load(std::memory_order_relaxed);
+  // The stamp is read before the clock: the other way round, a stamp written
+  // between the two reads would be "in the future" and look four billion
+  // milliseconds old.
+  const uint32_t stamp = vibFastMs.load(std::memory_order_relaxed);
+  return imuPresent && (int32_t)(millis() - stamp) < (int32_t)VIB_FAST_STALE_MS;
+}
+// For the shutter watcher in loop(): was the picture just fired one the
+// settle statistics should leave out (it came after a wait for stillness, or
+// is a second go at a shaken one)?
+bool carrierPulseUnusual() { return boardIsCarrier() && g_fireUnusual; }
 
 // Settings the motor driver has to be told about.
 static bool itemIsDrivers(uint8_t it) {
@@ -1688,7 +1743,18 @@ void carrierCommand(const char* val) {
     if (!strcmp(arg, "end"))         { g_job.end = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); g_posLost = false; return; }
     if (!strcmp(arg, "step"))        { g_job.stepTicks = rail::umToTicks(g_set, v); rail::shotsFromStep(g_job, g_set); railTouched(); return; }
     if (!strcmp(arg, "shots"))       { rail::stepFromShots(g_job, g_set, (int32_t)v); railTouched(); return; }
-    if (!strcmp(arg, "autowait"))    { g_set.autoWait = v != 0; railTouched(); return; }
+    if (!strcmp(arg, "autowait"))    { g_set.autoWait = v == 1 ? 1 : v == 2 ? 2 : 0; railTouched(); return; }
+    // The vibration lines are in mg on the panel and mg x 100 here. They take effect at the next stack.
+    if (!strcmp(arg, "retake"))      { g_live.retake = v != 0; railTouched(); return; }
+    if (!strcmp(arg, "still") || !strcmp(arg, "strong") || !strcmp(arg, "maxwait")) {
+      const double pos = (v > 0 && v < 100000.0) ? v : 0;            // (a negative number or a nonsense one becomes the least allowed)
+      if (!strcmp(arg, "still"))       g_live.stillLevel  = (uint32_t)lround(pos * 100.0);
+      else if (!strcmp(arg, "strong")) g_live.strongLevel = (uint32_t)lround(pos * 100.0);
+      else                             g_live.maxExtraMs  = (uint32_t)lround(pos) * 1000u;   // whole seconds
+      rail::sanitise(g_live);
+      railTouched();
+      return;
+    }
     if (mot.moving) { railNote("Still moving: press STOP first."); return; }
     if (!strcmp(arg, "mstep"))       { if (rail::validMicrosteps((uint16_t)v)) g_set.microsteps = (uint16_t)v; }
     else if (!strcmp(arg, "run"))    g_set.runMa = (uint16_t)v;
@@ -1779,7 +1845,8 @@ static void railDrawRow(uint8_t row, const char* text) {
 }
 static void railStatusText(char* out, size_t n) {
   static const char* const PH[] = { "", "to start", "settling", "shutter", "exposing", "moving", "returning" };
-  if (g_seq.running())        snprintf(out, n, "shot %u of %u  %s", (unsigned)min<int>(g_seq.shot + 1, g_job.shots), (unsigned)g_job.shots, PH[g_seq.phase]);
+  if (g_seq.running())        snprintf(out, n, "shot %u of %u  %s", (unsigned)min<int>(g_seq.shot + 1, g_job.shots), (unsigned)g_job.shots,
+                                       g_seq.waitingForStill() ? "shaking: waiting" : PH[g_seq.phase]);
   else if (g_homing)          snprintf(out, n, "finding home");
   else if (mot.moving)        snprintf(out, n, "moving");
   else if (g_faultLatched)    snprintf(out, n, "stopped by a fault: press STOP");
@@ -1897,6 +1964,8 @@ static void snapPublish() {
   s.waitMeasured = (uint16_t)min<uint32_t>(65535, vibSuggestedWait.load());
   s.waitInUse = g_seq.running() ? g_waitInUse : rail::waitInUse(g_set, s.waitMeasured);
   s.drvAnswering = drv.answering; s.drvOutputsOn = drv.outputsOn; s.drvEnableAsked = drv.enableAsked;
+  s.vibOk = vibLevel(s.vibNow); s.waitStill = g_seq.waitingForStill(); s.heldMs = g_seq.heldForMs(millis());
+  s.retaken = g_seq.retaken; s.forced = g_seq.forced; s.live = g_live; s.vibRest = g_rest.value();
   s.homeEnd = g_homeEnd; s.homing = g_homing; s.homed = g_travel.homed; s.guardSet = g_travel.guardSet; s.guard = g_travel.guard;
   s.set = g_set;
   memcpy(s.ir, g_irCode, sizeof s.ir);
@@ -1982,7 +2051,21 @@ void carrierLoop() {
 
   // The stack.
   if (g_seq.running()) {
-    const rail::Want w = g_seq.poll(now, mot.moving);
+    uint32_t level = 0;
+    const bool heard = vibLevel(level);
+    if (!heard) {
+      // The reading has stopped (the accelerometer went quiet, or is waking).
+      // Carry on as if all were still, so that the stack cannot hang, and say so once.
+      level = 0;
+      if ((g_seq.live.waitStill || g_seq.live.retake) && !g_vibLostNoted && g_seq.phase == rail::PH_SNAP) {
+        g_vibLostNoted = true;
+        railNote("The vibration reading has stopped, so from picture %u this stack is not waiting for stillness or retaking.", (unsigned)(g_seq.shot + 1));
+      }
+    }
+    // The "still" line this picture goes by: the setting, or a quarter over what the rig reads at rest.
+    g_seq.live.stillLevel = rail::stillLineInUse(g_live.stillLevel, g_rest.value());
+    const rail::Want w = g_seq.poll(now, mot.moving, level);
+    if (w.kind == rail::Want::FIRE) g_fireUnusual = g_seq.lastHeldMs > g_seq.live.quietMs || g_seq.retaking();
     if (w.kind == rail::Want::MOVE_TO) {
       if (!railMoveTo(w.ticks)) { stackAbort(); g_faultLatched = true; }
     } else if (w.kind == rail::Want::FIRE) {
@@ -1990,13 +2073,21 @@ void carrierLoop() {
     } else if (w.kind == rail::Want::FINISHED) {
       mjkzzStackActive = false;
       g_stackEnd = 1;
-      railNote("Stack finished: %u shots.", (unsigned)g_seq.shot);
+      char more[112] = "";
+      if (g_seq.retaken || g_seq.forced || g_seq.extraMs >= 1000) {
+        int at = 0;
+        if (g_seq.retaken) at += snprintf(more + at, sizeof more - at, " %u taken again after a shake.", (unsigned)g_seq.retaken);
+        if (g_seq.forced)  at += snprintf(more + at, sizeof more - at, " %u taken while still shaking.", (unsigned)g_seq.forced);
+        if (g_seq.extraMs >= 1000 && at < (int)sizeof more) snprintf(more + at, sizeof more - at, " %lu s spent waiting for stillness.", (unsigned long)(g_seq.extraMs / 1000));
+      }
+      railNote("Stack finished: %u shots.%s", (unsigned)g_seq.shot, more);
     }
   }
 
   static uint32_t fastMs = 0, slowMs = 0, screenMs = 0;
   if ((uint32_t)(now - fastMs) >= 100) {
     fastMs = now;
+    { uint32_t lv; if (vibLevel(lv)) g_rest.feed(now, lv); }   // the rest level, for the "still" line
     readSupply();
     pdService(now);
     snapPublish();
@@ -2072,6 +2163,13 @@ void carrierJson(String& out) {
     doc["posLost"] = s.posLost;  doc["fault"] = s.fault;  doc["shutter"] = s.shutter;
     doc["vm"] = s.vmMv / 1000.0;  doc["heldUp"] = s.heldUp;
     doc["page"] = s.page;  doc["sel"] = s.sel;  doc["note"] = s.note;
+    JsonObject vb = doc["vib"].to<JsonObject>();
+    vb["ok"] = s.vibOk;  vb["now"] = s.vibNow / 100.0;  vb["waiting"] = s.waitStill;  vb["held"] = s.heldMs / 1000.0;
+    vb["retaken"] = s.retaken;  vb["forced"] = s.forced;
+    vb["retake"] = s.live.retake;  vb["still"] = s.live.stillLevel / 100.0;  vb["strong"] = s.live.strongLevel / 100.0;
+    vb["maxwait"] = s.live.maxExtraMs / 1000;
+    if (s.vibRest != rail::RestLevel::NONE) vb["rest"] = s.vibRest / 100.0;
+    vb["stillUse"] = rail::stillLineInUse(s.live.stillLevel, s.vibRest) / 100.0;
     JsonObject hm = doc["home"].to<JsonObject>();
     hm["end"] = s.homeEnd;  hm["homed"] = s.homed;  hm["busy"] = s.homing != 0;  hm["guardOn"] = s.guardSet;  hm["guard"] = s.guard * k;
     JsonObject p = doc["pd"].to<JsonObject>();

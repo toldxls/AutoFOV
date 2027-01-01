@@ -2730,7 +2730,8 @@
           <div class="rl-k">Timing, for each picture</div>
           <div class="rl-row"><label>Wait</label><input id="rl-in-wait" type="number" step="50" data-set="wait"><span class="rl-u">ms</span></div>
           <div class="rl-row"><label>Wait comes from</label><select id="rl-in-autowait" data-set="autowait">
-            <option value="0">the number above</option><option value="1">vibration monitor</option></select><span class="rl-u"></span></div>
+            <option value="0">the number above</option><option value="1">vibration monitor</option>
+            <option value="2">until it is still</option></select><span class="rl-u"></span></div>
           <div class="rl-row"><span class="rl-l">Wait in use</span><span id="rl-waituse" class="rl-v">&mdash;</span></div>
           <div class="rl-row"><label>Snap</label><input id="rl-in-snap" type="number" step="10" data-set="snap"><span class="rl-u">ms</span></div>
           <div class="rl-row"><label>Hold</label><input id="rl-in-hold" type="number" step="50" data-set="hold"><span class="rl-u">ms</span></div>
@@ -2739,6 +2740,23 @@
             then stays still for the exposure (Hold) before moving on. Standing still for longer than "Idle after", the motor
             drops to its idle current. With Wait coming from the vibration monitor, it is the settle time measured over your
             earlier stacks (kept between 0.2 and 10 s), fixed at the moment a stack starts.</div>
+
+          <div class="rl-k" style="margin-top:14px;">Vibration, while a stack runs</div>
+          <div class="rl-row"><span class="rl-l">Vibration now</span><span id="rl-vibnow" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><label>Still is under</label><input id="rl-in-still" type="number" step="0.1" min="0.2" data-set="still"><span class="rl-u">mg</span></div>
+          <div class="rl-row"><span class="rl-l">Still line in use</span><span id="rl-stilluse" class="rl-v">&mdash;</span></div>
+          <div class="rl-row"><label>Give up waiting after</label><input id="rl-in-maxwait" type="number" step="1" min="1" data-set="maxwait"><span class="rl-u">s</span></div>
+          <div class="rl-row"><label>Retake a shaken picture</label><select id="rl-in-retake" data-set="retake"><option value="0">no</option><option value="1">yes</option></select><span class="rl-u"></span></div>
+          <div class="rl-row"><label>Shaken is over</label><input id="rl-in-strong" type="number" step="0.5" min="0.5" data-set="strong"><span class="rl-u">mg</span></div>
+          <div class="rl-hint">With Wait coming from "until it is still", a picture is taken once the Wait is over and the
+            vibration has stayed under the "still" line for a quarter of a second; a rig that is already still is not held
+            back. If it never settles, the picture is taken anyway after the give-up time, and counted. The line in use is
+            your number, or a quarter over what the rig reads at rest if that is higher: the sensor has noise of its own,
+            and a line under it would never be met. With retake on, a picture whose exposure was shaken is taken again from
+            the same place, twice at most, and the bad one is left in the set for the stacker to drop. "Shaken" is over the
+            line here, or three times what an exposure in this stack usually reaches if that is more, so the camera's own
+            shutter doesn't count; the first picture of a stack is never retaken. The numbers these start with are guesses:
+            set them by watching "Vibration now" on your own rig. They can't be changed while a stack is running.</div>
           <div class="rl-two" style="margin-top:10px;">
             <div class="rl-btn rl-quiet" onclick="railCmd('save')" title="Settings are saved by themselves a moment after a change; this does it now">Save now</div>
             <div class="rl-btn rl-quiet" onclick="railCmd('recall')" title="Put back the settings last saved">Recall saved</div>
@@ -17274,7 +17292,13 @@
         if (!s.carrier) { g('rl-state').innerText = 'This instrument is hand-wired: there is no rail to drive.'; return; }
         const stack = s.phase > 0;
         let st = 'Ready', col = '#9fe6cf';
-        if (stack) { st = 'Stack: picture ' + Math.min(s.shot + 1, s.shots) + ' of ' + s.shots + ' · ' + RAIL_PHASE[s.phase]; col = '#7dffb0'; }
+        const vb = s.vib || {};                               // (firmware from before this sends no "vib")
+        if (stack) {
+            st = 'Stack: picture ' + Math.min(s.shot + 1, s.shots) + ' of ' + s.shots + ' · ' +
+                 (vb.waiting ? 'waiting for vibration to settle (' + Math.round(vb.held) + ' s)' : RAIL_PHASE[s.phase]);
+            col = vb.waiting ? '#ffcf6a' : '#7dffb0';
+            if (vb.retaken || vb.forced) st += ' · ' + [vb.retaken ? vb.retaken + ' retaken' : '', vb.forced ? vb.forced + ' taken shaking' : ''].filter(Boolean).join(', ');
+        }
         else if (s.home && s.home.busy) { st = 'Finding home'; col = '#8fd0ff'; }
         else if (s.moving) { st = 'Moving'; col = '#8fd0ff'; }
         else if (s.fault) { st = 'Stopped by a fault — press STOP to clear it'; col = '#ff8a94'; }
@@ -17303,7 +17327,19 @@
         railPut('rl-in-reverse', c.reverse); railPut('rl-in-return', c['return']);
         railPut('rl-in-wait', c.wait); railPut('rl-in-snap', c.snap); railPut('rl-in-hold', c.hold); railPut('rl-in-tout', c.tout);
         railPut('rl-in-autowait', c.autowait || 0);
+        const stillUse = vb.stillUse !== undefined ? vb.stillUse : vb.still;
+        g('rl-vibnow').innerText = !vb.ok ? 'the vibration monitor is not running' :
+            vb.now.toFixed(2) + ' mg · ' + (vb.now < stillUse ? 'still' : vb.now > vb.strong ? 'strong' : 'not still');
+        g('rl-stilluse').innerText = stillUse === undefined ? '—' : stillUse.toFixed(2) + ' mg' +
+            (vb.rest === undefined ? ' (the rest level is not measured yet)'
+             : stillUse > vb.still ? ' (raised: the rig reads ' + vb.rest.toFixed(2) + ' at rest)'
+             : ' (the rig reads ' + vb.rest.toFixed(2) + ' at rest)');
+        if (vb.still !== undefined) {
+            railPut('rl-in-still', vb.still); railPut('rl-in-strong', vb.strong);
+            railPut('rl-in-maxwait', vb.maxwait); railPut('rl-in-retake', vb.retake ? 1 : 0);
+        }
         g('rl-waituse').innerText = s.waitInUse + ' ms' + (
+            c.autowait === 2 ? (vb.ok ? ', then until it is still' : ': the vibration monitor is not running, so only this') :
             c.autowait ? (s.waitMeasured ? ', as measured' : ': nothing measured yet, so the number above')
                        : (s.waitMeasured ? ' · the vibration monitor suggests ' + s.waitMeasured + ' ms' : ''));
         g('rl-pulse').innerText = (s.pulse * 1000).toFixed(0) + ' nm a pulse';

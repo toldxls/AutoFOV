@@ -41,7 +41,12 @@ static void waitAndSupply() {
   CHECK(waitInUse(s, 800) == 800, "auto wait on: the measured settle time, got %u", waitInUse(s, 800));
   CHECK(waitInUse(s, 30) == AUTO_WAIT_MIN_MS && waitInUse(s, 90000) == AUTO_WAIT_MAX_MS, "a measured time is held between sensible limits");
   Settings odd = defaults(); odd.autoWait = 7;
-  CHECK(sanitise(odd) && odd.autoWait == 1, "auto wait is 0 or 1");
+  CHECK(sanitise(odd) && odd.autoWait == 0, "a Wait source that doesn't exist becomes the number");
+  odd.autoWait = 2;
+  CHECK(!sanitise(odd) && odd.autoWait == 2, "wait-until-still is a Wait source");
+  s.autoWait = 2;
+  CHECK(waitInUse(s, 800) == s.waitMs, "wait-until-still starts from the Wait setting, whatever was measured");
+  s.autoWait = 1;
 
   CHECK(runMaOnSupply(1350, 0) == 1350, "supply not measured yet: no cap");
   CHECK(runMaOnSupply(1350, 15000) == 1350 && runMaOnSupply(1350, 12000) == 1350, "12 V and up: all of it");
@@ -232,6 +237,232 @@ static void sequence() {
 }
 
 // Backlash: what a move owes, and that a move cut short still owes the rest.
+// A stack run against a made-up vibration level. level(now, phase, shot, sinceArrived)
+// says what the monitor reads; the run returns where and when each picture was taken.
+// "shot" is pictures taken so far: it is k while picture k+1 is waited for and its
+// shutter is closed, and k+1 during that picture's Hold. sinceArrived counts from
+// the poll that put the stack into its Wait.
+struct LiveRun { std::vector<int32_t> at; std::vector<uint32_t> when; bool finished = false; };
+template <typename F> static LiveRun liveRun(Sequencer& q, const Job& j, const Settings& s, const LiveWait& w, F level, uint32_t t0 = 1000) {
+  LiveRun r;
+  q.start(j, s, w);
+  int32_t pos = 0, target = 0; bool busy = false; uint32_t now = t0, busyUntil = 0, arrived = t0; int guard = 0; Phase last = PH_IDLE;
+  while (!r.finished && guard++ < 4000000) {
+    if (busy && (int32_t)(now - busyUntil) >= 0) { busy = false; pos = target; }
+    if (q.phase == PH_WAIT && last != PH_WAIT) arrived = now - 1;      // (the poll before this one entered the Wait)
+    last = q.phase;
+    const Want wnt = q.poll(now, busy, level(now, q.phase, q.shot, now - arrived));
+    if (wnt.kind == Want::MOVE_TO) { target = wnt.ticks; busy = true; busyUntil = now + 40; }
+    else if (wnt.kind == Want::FIRE) { r.at.push_back(pos); r.when.push_back(now); }
+    else if (wnt.kind == Want::FINISHED) r.finished = true;
+    now += 1;
+  }
+  return r;
+}
+static void liveWait() {
+  Settings s = defaults(); s.waitMs = 100; s.snapMs = 30; s.holdMs = 50; s.returnToStart = 0;
+  Job j; j.start = 1600; j.end = 1600 + 4 * 160; j.stepTicks = 160; shotsFromStep(j, s);   // five shots
+  Sequencer q;
+  typedef uint32_t U;
+
+  // Off: the level is not looked at, however bad.
+  LiveWait off;
+  LiveRun r = liveRun(q, j, s, off, [](U, Phase, uint16_t, U) { return 99999u; });
+  CHECK(r.finished && r.at.size() == 5 && q.retaken == 0 && q.forced == 0 && q.extraMs == 0 && q.made == 5, "with nothing asked for, vibration changes nothing");
+
+  // Wait until still: shaking for 500 ms after each arrival, then quiet.
+  LiveWait w; w.waitStill = true; w.stillLevel = 170; w.quietMs = 250; w.maxExtraMs = 5000;
+  r = liveRun(q, j, s, w, [](U, Phase ph, uint16_t, U t) { return (ph == PH_WAIT && t < 500) ? 900u : 40u; });
+  CHECK(r.finished && r.at.size() == 5, "wait until still: five pictures, got %zu", r.at.size());
+  CHECK(q.forced == 0 && q.retaken == 0, "none forced, none retaken");
+  // each: Wait over at 100, shaking until 500, then 250 of quiet: fired 750 after arriving, 650 beyond the Wait
+  CHECK(q.extraMs >= 5 * 640 && q.extraMs <= 5 * 660, "waited about 650 ms extra for each, got %u in all", q.extraMs);
+  CHECK(q.lastHeldMs >= 640 && q.lastHeldMs <= 660, "and the last one says so (%u)", q.lastHeldMs);
+  for (size_t i = 0; i < r.at.size(); i++) CHECK(r.at[i] == shotTicks(j, s, (uint32_t)i), "picture %zu in its place", i);
+
+  // A calm rig is not held back at all once the Wait is at least the quiet spell: the quiet clock runs through the Wait.
+  Settings longWait = s; longWait.waitMs = 400;
+  bool everHeld = false;
+  r = liveRun(q, j, longWait, w, [&](U, Phase, uint16_t, U) { if (q.waitingForStill()) everHeld = true; return 40u; });
+  CHECK(r.finished && q.extraMs == 0 && !everHeld && q.forced == 0, "a calm rig loses no time and is never shown as waiting (%u ms, held %d)", q.extraMs, (int)everHeld);
+  for (size_t i = 1; i < r.when.size(); i++) CHECK(r.when[i] - r.when[i - 1] <= 30 + 50 + 40 + 400 + 3, "calm: picture %zu came %u ms after the one before", i, r.when[i] - r.when[i - 1]);
+  // With a Wait shorter than the quiet spell, a calm rig still gets its full quiet spell.
+  r = liveRun(q, j, s, w, [](U, Phase, uint16_t, U) { return 40u; });
+  for (size_t i = 1; i < r.when.size(); i++) CHECK(r.when[i] - r.when[i - 1] >= 30 + 50 + 40 + 250, "short Wait: picture %zu came %u ms after the one before", i, r.when[i] - r.when[i - 1]);
+
+  // A lull shorter than quietMs does not count as still.
+  r = liveRun(q, j, s, w, [](U, Phase ph, uint16_t, U t) {
+    if (ph != PH_WAIT) return 40u;
+    if (t < 300) return 900u;
+    if (t < 400) return 40u;          // 100 ms of quiet: not enough
+    if (t < 600) return 900u;
+    return 40u;
+  });
+  CHECK(r.finished && q.extraMs >= 5 * 740 && q.extraMs <= 5 * 760, "a short lull is not stillness: %u ms extra in all", q.extraMs);
+
+  // Never still: the picture is taken anyway when the limit runs out, and counted.
+  w.maxExtraMs = 2000;
+  r = liveRun(q, j, s, w, [](U, Phase, uint16_t, U) { return 900u; });
+  CHECK(r.finished && r.at.size() == 5 && q.forced == 5, "never still: all five taken anyway, and counted as forced (%u)", (unsigned)q.forced);
+  CHECK(q.extraMs >= 5 * 2000 && q.extraMs <= 5 * 2010, "each waited out its limit: %u", q.extraMs);
+  // The same with the clock about to wrap round: the timers are differences, so nothing changes.
+  const uint32_t extraPlain = q.extraMs;
+  r = liveRun(q, j, s, w, [](U, Phase, uint16_t, U) { return 900u; }, 0xFFFFFFFFu - 3000u);
+  CHECK(r.finished && r.at.size() == 5 && q.forced == 5 && q.extraMs == extraPlain, "the give-up timer across the clock's wrap (%u against %u)", q.extraMs, extraPlain);
+  w.maxExtraMs = 5000;
+  r = liveRun(q, j, s, w, [](U, Phase ph, uint16_t, U t) { return (ph == PH_WAIT && t < 500) ? 900u : 40u; }, 0xFFFFFFFFu - 1700u);
+  CHECK(r.finished && q.forced == 0 && q.extraMs >= 5 * 640 && q.extraMs <= 5 * 660, "the quiet timer across the clock's wrap (%u)", q.extraMs);
+
+  // Level exactly at the line is not under it.
+  w.maxExtraMs = 1000;
+  r = liveRun(q, j, s, w, [](U, Phase, uint16_t, U) { return 170u; });
+  CHECK(q.forced == 5, "at the line is not still");
+  // Waiting for stillness does not switch retakes on.
+  r = liveRun(q, j, s, w, [](U, Phase ph, uint16_t, U) { return (ph == PH_SNAP || ph == PH_HOLD) ? 9000u : 40u; });
+  CHECK(r.finished && r.at.size() == 5 && q.retaken == 0, "wait-until-still alone never retakes");
+
+  // Retake: the third picture's exposure is shaken once, during its Hold.
+  LiveWait rt; rt.retake = true; rt.strongLevel = 800; rt.retakeMax = 2;
+  int hits = 0;
+  r = liveRun(q, j, s, rt, [&](U, Phase ph, uint16_t shot, U) {
+    if (ph == PH_HOLD && shot == 3 && hits == 0) { hits = 1; return 5000u; }
+    return 40u;
+  });
+  CHECK(r.finished && r.at.size() == 6, "one retake: six shutter pulses, got %zu", r.at.size());
+  CHECK(q.retaken == 1 && q.shot == 5 && q.made == 5, "retaken once, and five pictures counted (%u)", (unsigned)q.shot);
+  CHECK(r.at.size() == 6 && r.at[2] == shotTicks(j, s, 2) && r.at[3] == shotTicks(j, s, 2) && r.at[4] == shotTicks(j, s, 3) && r.at[5] == shotTicks(j, s, 4),
+        "the retake is from the same place, and the rest follow");
+  // Retakes do not switch waiting-for-stillness on: a level over the "still" line in the Wait holds nothing back.
+  r = liveRun(q, j, s, rt, [](U, Phase ph, uint16_t, U) { return ph == PH_WAIT ? 700u : 40u; });
+  CHECK(r.finished && q.forced == 0 && q.extraMs == 0 && q.retaken == 0, "retake alone never waits for stillness");
+
+  // Shaken only while the shutter contact is closed (Snap), not in Hold: still a shaken exposure.
+  r = liveRun(q, j, s, rt, [](U, Phase ph, uint16_t shot, U) { return (ph == PH_SNAP && shot == 2 && true) ? 5000u : 40u; });
+  CHECK(r.finished && q.retaken == 2, "a shake during Snap counts (retaken %u)", (unsigned)q.retaken);
+  // Shaken only at the instant the picture is fired: that reading is where the exposure's peak starts.
+  hits = 0;
+  r = liveRun(q, j, s, rt, [&](U, Phase ph, uint16_t shot, U t) {
+    if (ph == PH_WAIT && shot == 2 && t == 100 && hits == 0) { hits = 1; return 5000u; }
+    return 40u;
+  });
+  CHECK(r.finished && hits == 1 && q.retaken == 1, "a shake at the instant of firing counts (retaken %u)", (unsigned)q.retaken);
+  // Shaken just after Hold ends: the reading looks back a tenth of a second, so the verdict waits a moment for it.
+  hits = 0;
+  r = liveRun(q, j, s, rt, [&](U now, Phase ph, uint16_t shot, U) {
+    static uint32_t holdAt = 0; static Phase was = PH_IDLE;
+    if (ph == PH_HOLD && was != PH_HOLD) holdAt = now;
+    was = ph;
+    if (ph == PH_HOLD && shot == 3 && hits == 0 && now - holdAt == 50 + 20) { hits = 1; return 5000u; }
+    return 40u;
+  });
+  CHECK(r.finished && hits == 1 && q.retaken == 1, "a shake reported just after Hold still counts (hit %d, retaken %u)", hits, (unsigned)q.retaken);
+
+  // An exposure that stays shaken is retaken retakeMax times and then kept; and the count starts again for the next picture.
+  r = liveRun(q, j, s, rt, [](U, Phase ph, uint16_t shot, U) {
+    const bool third = (ph == PH_SNAP && shot == 2) || (ph == PH_HOLD && shot == 3);
+    const bool fifth = (ph == PH_SNAP && shot == 4) || (ph == PH_HOLD && shot == 5);
+    return third ? 5000u : fifth ? 60000u : 40u;
+  });
+  CHECK(r.finished && r.at.size() == 9 && q.retaken == 4, "two pictures, each retaken twice: nine pulses (%zu), four retaken (%u)", r.at.size(), (unsigned)q.retaken);
+
+  // The first picture of a stack is never retaken: there is nothing yet to call usual.
+  r = liveRun(q, j, s, rt, [](U, Phase ph, uint16_t shot, U) {
+    return ((ph == PH_SNAP && shot == 0) || (ph == PH_HOLD && shot == 1)) ? 5000u : 40u;
+  });
+  CHECK(r.finished && r.at.size() == 5 && q.retaken == 0, "the first picture is kept whatever it felt");
+
+  // A camera whose own shutter shakes every exposure well over the strong line: no retakes at all.
+  r = liveRun(q, j, s, rt, [](U, Phase ph, uint16_t, U) { return (ph == PH_SNAP || ph == PH_HOLD) ? 2500u : 40u; });
+  CHECK(r.finished && r.at.size() == 5 && q.retaken == 0, "the shutter's own shake, the same every time, is not a reason to retake (%u)", (unsigned)q.retaken);
+
+  // "Usual" and the mark at three times it. Each exposure's level is given by picture number (1 to 5).
+  auto byPicture = [&](const uint32_t lv[5]) {
+    return liveRun(q, j, s, rt, [&](U, Phase ph, uint16_t shot, U) {
+      if (ph == PH_SNAP) return lv[shot];
+      if (ph == PH_HOLD) return lv[shot - 1];
+      return 40u;
+    });
+  };
+  { const uint32_t lv[5] = { 1000, 1000, 2900, 1000, 1000 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 0, "just under three times the usual is kept (%u)", (unsigned)q.retaken); }
+  { const uint32_t lv[5] = { 1000, 1000, 3100, 1000, 1000 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 2, "just over three times the usual is retaken (%u)", (unsigned)q.retaken); }
+  // It follows a quieter exposure quickly: 1000 then 200 makes usual 600, the mark 1800.
+  { const uint32_t lv[5] = { 1000, 200, 1900, 200, 200 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 2, "usual comes down fast (%u)", (unsigned)q.retaken); }
+  { const uint32_t lv[5] = { 1000, 200, 1700, 200, 200 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 0, "...to 600, not lower (%u)", (unsigned)q.retaken); }
+  // And a louder one slowly: 1000 then a kept 2900 makes usual 1237, the mark 3712.
+  { const uint32_t lv[5] = { 1000, 2900, 3800, 1000, 1000 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 2, "usual goes up slowly (%u)", (unsigned)q.retaken); }
+  { const uint32_t lv[5] = { 1000, 2900, 3600, 1000, 1000 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 0, "...to 1237, not lower (%u)", (unsigned)q.retaken); }
+  // A picture kept after its retakes ran out still moves usual: 100, then 5000 kept makes usual 712, the mark 2137.
+  { const uint32_t lv[5] = { 100, 5000, 2000, 100, 100 }; r = byPicture(lv);
+    CHECK(r.finished && q.retaken == 2, "a picture kept in the end counts toward usual (%u)", (unsigned)q.retaken); }
+
+  // Both at once: a retake waits for stillness again before it is taken.
+  LiveWait both; both.waitStill = true; both.retake = true; both.maxExtraMs = 3000;
+  hits = 0;
+  r = liveRun(q, j, s, both, [&](U, Phase ph, uint16_t shot, U) {
+    if (ph == PH_HOLD && shot == 2 && hits == 0) { hits = 1; return 5000u; }
+    return 40u;
+  });
+  CHECK(r.finished && r.at.size() == 6 && q.retaken == 1 && q.forced == 0, "wait and retake together");
+  for (size_t i = 1; i < r.when.size(); i++) CHECK(r.when[i] - r.when[i - 1] >= s.snapMs + s.holdMs + both.quietMs, "picture %zu came %u ms after the one before", i, r.when[i] - r.when[i - 1]);
+
+  // With no Wait and no Hold, a retake still leaves the shutter contact time to open.
+  Settings quick = s; quick.waitMs = 0; quick.holdMs = 0;
+  hits = 0;
+  r = liveRun(q, j, quick, rt, [&](U, Phase ph, uint16_t shot, U) {
+    if (ph == PH_SNAP && shot == 2 && hits == 0) { hits = 1; return 5000u; }
+    return 40u;
+  });
+  CHECK(r.finished && q.retaken == 1 && r.when.size() == 6 && r.when[3] - r.when[2] >= quick.snapMs + LIVE_RETAKE_GAP_MS,
+        "a retake fires %u ms after the picture it replaces", r.when.size() == 6 ? r.when[3] - r.when[2] : 0);
+
+  // Stopped during the retake of the last picture: every picture has been taken once, and it says so.
+  q.start(j, s, rt);
+  { int32_t pos = 0, target = 0; bool busy = false; uint32_t now = 1000, busyUntil = 0; bool stopped = false; int guard = 0;
+    while (!stopped && guard++ < 100000) {
+      if (busy && now >= busyUntil) { busy = false; pos = target; }
+      const uint32_t lv = ((q.phase == PH_SNAP && q.shot == 4) || (q.phase == PH_HOLD && q.shot == 5)) ? 5000u : 40u;
+      const Want wnt = q.poll(now, busy, lv);
+      if (wnt.kind == Want::MOVE_TO) { target = wnt.ticks; busy = true; busyUntil = now + 40; }
+      if (q.retaking() && q.shot == 4) stopped = true;      // the last picture is about to be taken again
+      now += 1;
+    }
+    (void)pos;
+    CHECK(stopped && q.made == 5 && q.shot == 4, "during the last picture's retake: %u made, %u counted", (unsigned)q.made, (unsigned)q.shot);
+    q.abort();
+  }
+
+  // The limits on the settings.
+  LiveWait bad; bad.stillLevel = 0; bad.strongLevel = 0; bad.maxExtraMs = 0; bad.quietMs = 0; bad.retakeMax = 0;
+  sanitise(bad);
+  CHECK(bad.stillLevel == LIVE_STILL_MIN && bad.maxExtraMs == 1000 && bad.quietMs == 50 && bad.retakeMax == 1, "live-wait settings are kept in range");
+  LiveWait cross; cross.stillLevel = 900; cross.strongLevel = 500;
+  sanitise(cross);
+  CHECK(cross.strongLevel == 900, "the shaken line is never under the still line");
+
+  // The rest level: the quietest five-second average of the last minute.
+  RestLevel rest;
+  CHECK(!rest.known() && stillLineInUse(300, rest.value()) == 300, "nothing heard yet: the setting stands");
+  uint32_t t = 5000;
+  for (int k = 0; k < 4000 / 30; k++, t += 30) rest.feed(t, 200);
+  CHECK(!rest.known(), "four seconds is not yet enough");
+  for (int k = 0; k < 20000 / 30; k++, t += 30) rest.feed(t, (k & 1) ? 190 : 210);
+  CHECK(rest.known() && rest.value() >= 195 && rest.value() <= 205, "a rig at rest reading about 2 mg: %u", rest.value());
+  CHECK(stillLineInUse(300, rest.value()) == 300, "a setting well over the rest level stands");
+  CHECK(stillLineInUse(170, rest.value()) >= 243 && stillLineInUse(170, rest.value()) <= 257, "a setting under the rest level is raised to a quarter over it (%u)", stillLineInUse(170, rest.value()));
+  for (int k = 0; k < 30000 / 30; k++, t += 30) rest.feed(t, 900);        // half a minute of footsteps
+  CHECK(rest.value() >= 195 && rest.value() <= 205, "half a minute of noise does not raise it: %u", rest.value());
+  for (int k = 0; k < 70000 / 30; k++, t += 30) rest.feed(t, 900);        // a bench that now always hums
+  CHECK(rest.value() >= 890 && rest.value() <= 910, "noise that never stops becomes the rest level: %u", rest.value());
+  rest.feed(t + 10 * 60 * 1000, 300);                                     // after a long silence from the monitor, it starts again
+  CHECK(!rest.known(), "a long gap starts it afresh");
+}
+
 static void lash() {
   const int32_t full = 400;                       // 200 on the MJKZZ's scale
   Lash l;
@@ -353,7 +584,7 @@ static void travel() {
 }
 
 int main() {
-  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); lash(); travel(); names();
+  units(); waitAndSupply(); sqrtCheck(); ramps(); jobs(); sequence(); liveWait(); lash(); travel(); names();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

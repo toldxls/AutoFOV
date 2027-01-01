@@ -78,7 +78,8 @@ struct Settings {
   uint16_t speedUmS;       // top speed of a long move
   uint8_t  reverse;        // 1 turns the motor the other way (so that "forward" runs toward limit switch A)
   uint8_t  returnToStart;  // 1 = go back to Start when a stack ends
-  uint8_t  autoWait;       // 1 = Wait follows the settle time the vibration monitor measured, when it has one
+  uint8_t  autoWait;       // where Wait comes from: 0 the number, 1 the settle time the vibration monitor measured on earlier
+                           // stacks (when it has one), 2 the number and then for as long as it takes the rig to be still
 };
 
 inline Settings defaults() {
@@ -127,7 +128,7 @@ inline bool sanitise(Settings& s) {
   s.holdMs      = clampTo<uint16_t>(s.holdMs, 0, 60000);
   s.timeoutMs   = clampTo<uint16_t>(s.timeoutMs, 100, TIMEOUT_MS_MAX);
   s.speedUmS    = clampTo<uint16_t>(s.speedUmS, 50, 10000);
-  s.reverse = s.reverse ? 1 : 0;  s.returnToStart = s.returnToStart ? 1 : 0;  s.autoWait = s.autoWait ? 1 : 0;
+  s.reverse = s.reverse ? 1 : 0;  s.returnToStart = s.returnToStart ? 1 : 0;  s.autoWait = s.autoWait > 2 ? 0 : s.autoWait;
   return o.microsteps != s.microsteps || o.runMa != s.runMa || o.idleMa != s.idleMa || o.pitchUm != s.pitchUm ||
          o.stepsPerRev != s.stepsPerRev || o.backlash128 != s.backlash128 || o.waitMs != s.waitMs ||
          o.snapMs != s.snapMs || o.holdMs != s.holdMs || o.timeoutMs != s.timeoutMs || o.speedUmS != s.speedUmS ||
@@ -137,7 +138,7 @@ inline bool sanitise(Settings& s) {
 // The Wait a stack really uses. measuredMs is the settle time the vibration
 // monitor worked out from earlier stacks (0 = it has none yet).
 inline uint16_t waitInUse(const Settings& s, uint32_t measuredMs) {
-  if (!s.autoWait || measuredMs == 0) return s.waitMs;
+  if (s.autoWait != 1 || measuredMs == 0) return s.waitMs;
   return (uint16_t)clampTo<uint32_t>(measuredMs, AUTO_WAIT_MIN_MS, AUTO_WAIT_MAX_MS);
 }
 
@@ -379,6 +380,53 @@ inline uint32_t stackSeconds(const Job& j, const Settings& s) {
 // It owns no hardware. poll() is called over and over and says what to do next.
 enum Phase : uint8_t { PH_IDLE = 0, PH_TO_START, PH_WAIT, PH_SNAP, PH_HOLD, PH_MOVE, PH_RETURN };
 
+// Watching the vibration while a stack runs. Levels are in the units the
+// vibration monitor's quick reading comes in (mg x 100).
+//   waitStill  the picture is not taken until the Wait is over AND the level
+//              has stayed under stillLevel for quietMs. The quiet clock runs
+//              through the Wait too, so a rig that was already still when the
+//              Wait ended is not held back at all. If it has not settled
+//              maxExtraMs after the Wait ended, the picture is taken anyway
+//              (and counted as "taken while shaking"), so that a stack left
+//              alone cannot hang for ever.
+//   retake     a picture during whose exposure (shutter and Hold) the level
+//              went over the "shaken" mark is taken again from the same
+//              place, at most retakeMax times. The mark is strongLevel, or
+//              three times what an exposure in this stack usually reaches,
+//              whichever is higher: a camera's own shutter shakes every
+//              exposure alike, and that must not count. "Usual" starts as
+//              the first exposure's own peak, so the first picture of a stack
+//              is never taken again; after that it follows quieter exposures
+//              quickly and louder ones slowly.
+struct LiveWait {
+  bool     waitStill = false;
+  bool     retake = false;
+  // 3 mg. It has to sit above what the quick reading shows on a rig at rest,
+  // which is mostly the sensor's own noise: about 1.75 to 2.5 mg by the
+  // datasheet and the main tab's notes. (It was first put at 1.7 mg, the
+  // monitor's own line for "calm", which is under that: every picture would
+  // have waited out the limit.) The firmware raises the line in use to a
+  // quarter over the rest level it measures (stillLineInUse, below).
+  uint32_t stillLevel = 300;
+  uint32_t strongLevel = 800;      // 8 mg: the vibration monitor's own line between moderate and strong
+  uint32_t quietMs = 250;
+  uint32_t maxExtraMs = 60000;
+  uint8_t  retakeMax = 2;
+};
+constexpr uint32_t LIVE_STILL_MIN = 20, LIVE_STILL_MAX = 5000;      // 0.2 to 50 mg
+constexpr uint32_t LIVE_STRONG_MIN = 50, LIVE_STRONG_MAX = 20000;   // 0.5 to 200 mg
+constexpr uint32_t LIVE_MAX_EXTRA_MIN_S = 1, LIVE_MAX_EXTRA_MAX_S = 600;
+constexpr uint32_t LIVE_VERDICT_MS = 40;      // after Hold, before judging the exposure: the reading is published every 30 ms and looks back 100
+constexpr uint32_t LIVE_RETAKE_GAP_MS = 100;  // the least a retake waits, whatever Wait is: the shutter contact has to open first
+inline void sanitise(LiveWait& w) {
+  w.stillLevel  = clampTo<uint32_t>(w.stillLevel, LIVE_STILL_MIN, LIVE_STILL_MAX);
+  w.strongLevel = clampTo<uint32_t>(w.strongLevel, LIVE_STRONG_MIN, LIVE_STRONG_MAX);
+  if (w.strongLevel < w.stillLevel) w.strongLevel = w.stillLevel;
+  w.maxExtraMs  = clampTo<uint32_t>(w.maxExtraMs, LIVE_MAX_EXTRA_MIN_S * 1000, LIVE_MAX_EXTRA_MAX_S * 1000);
+  w.quietMs     = clampTo<uint32_t>(w.quietMs, 50, 5000);
+  w.retakeMax   = clampTo<uint8_t>(w.retakeMax, 1, 5);
+}
+
 struct Want {
   enum Kind : uint8_t { NOTHING = 0, MOVE_TO, FIRE, FINISHED } kind;
   int32_t  ticks;      // MOVE_TO: where
@@ -392,29 +440,85 @@ class Sequencer {
   Job      job;
   Settings set{};
 
-  bool running() const { return phase != PH_IDLE; }
+  LiveWait live{};                 // off unless start() is given one
+  // What the vibration did to this stack.
+  uint16_t retaken = 0;            // pictures taken again because the exposure was shaken
+  uint16_t forced = 0;             // pictures taken while still shaking, because the wait ran out
+  uint32_t extraMs = 0;            // time spent waiting for stillness, beyond the Wait, in all
+  uint16_t made = 0;               // different pictures taken (a retake does not add one)
+  uint32_t lastHeldMs = 0;         // how long the picture just fired was held back beyond its Wait
 
-  void start(const Job& j, const Settings& s) {
-    job = j; set = s; shot = 0; phase = PH_TO_START; moveOwed_ = true;
+  bool running() const { return phase != PH_IDLE; }
+  // Past the Wait and holding the picture back until the rig is still.
+  bool waitingForStill() const { return phase == PH_WAIT && holding_; }
+  uint32_t heldForMs(uint32_t now) const { return waitingForStill() ? now - holdSince_ : 0; }
+  // The picture being waited for or exposed is a second (or third) go at one already taken.
+  bool retaking() const { return retakes_ > 0; }
+
+  void start(const Job& j, const Settings& s) { start(j, s, LiveWait{}); }
+  void start(const Job& j, const Settings& s, const LiveWait& w) {
+    job = j; set = s; live = w; shot = 0; phase = PH_TO_START; moveOwed_ = true;
+    retaken = forced = 0; extraMs = 0; made = 0; lastHeldMs = 0;
+    holding_ = false; quiet_ = false; retakes_ = 0; peak_ = 0; usual_ = 0; exposures_ = 0; minWait_ = 0;
   }
-  void abort() { phase = PH_IDLE; moveOwed_ = false; }
+  void abort() { phase = PH_IDLE; moveOwed_ = false; holding_ = false; }
 
   // now: a millisecond clock. motorBusy: is a move still under way.
-  Want poll(uint32_t now, bool motorBusy) {
+  Want poll(uint32_t now, bool motorBusy) { return poll(now, motorBusy, 0); }
+  // level: the vibration right now. It is only looked at if `live` asks.
+  Want poll(uint32_t now, bool motorBusy, uint32_t level) {
     switch (phase) {
       case PH_IDLE: break;
       case PH_TO_START:
         if (moveOwed_) { moveOwed_ = false; return {Want::MOVE_TO, job.start, 0}; }
         if (!motorBusy) enter(PH_WAIT, now);
         break;
-      case PH_WAIT:
-        if (now - since_ >= set.waitMs) { enter(PH_SNAP, now); return {Want::FIRE, 0, set.snapMs}; }
-        break;
+      case PH_WAIT: {
+        if (live.waitStill) {
+          // Still means under the line for quietMs without a break. The clock runs through the Wait as well.
+          if (level < live.stillLevel) { if (!quiet_) { quiet_ = true; quietSince_ = now; } }
+          else quiet_ = false;
+        }
+        if (now - since_ < (set.waitMs > minWait_ ? set.waitMs : minWait_)) break;
+        lastHeldMs = 0;
+        if (live.waitStill) {
+          if (!holding_) { holding_ = true; holdSince_ = now; }
+          const bool still = quiet_ && now - quietSince_ >= live.quietMs;
+          const bool gaveUp = now - holdSince_ >= live.maxExtraMs;
+          if (!still && !gaveUp) break;
+          lastHeldMs = now - holdSince_;
+          extraMs += lastHeldMs;
+          if (!still) forced++;
+          holding_ = false;
+        }
+        peak_ = level;                                   // the exposure starts here
+        enter(PH_SNAP, now);
+        return {Want::FIRE, 0, set.snapMs};
+      }
       case PH_SNAP:
-        if (now - since_ >= set.snapMs) { shot++; enter(PH_HOLD, now); }
+        if (level > peak_) peak_ = level;
+        if (now - since_ >= set.snapMs) { shot++; if (shot > made) made = shot; enter(PH_HOLD, now); }
         break;
       case PH_HOLD:
-        if (now - since_ >= set.holdMs) {
+        if (level > peak_) peak_ = level;
+        if (now - since_ >= set.holdMs + (live.retake ? LIVE_VERDICT_MS : 0)) {
+          if (live.retake) {
+            // Shaken: over the strong line, and well over what an exposure in this stack usually reaches.
+            const bool first = exposures_ == 0;
+            const uint32_t mark = (!first && usual_ * 3 > live.strongLevel) ? usual_ * 3 : live.strongLevel;
+            if (!first && peak_ > mark && retakes_ < live.retakeMax) {
+              retakes_++; retaken++;
+              shot--;                                    // the same picture again, from the same place
+              minWait_ = LIVE_RETAKE_GAP_MS;
+              enter(PH_WAIT, now);
+              break;
+            }
+            // A picture that is kept moves "usual": down quickly, up slowly, so that one bad exposure does not raise the mark.
+            usual_ = first ? peak_ : (peak_ < usual_ ? (usual_ + peak_) / 2 : (usual_ * 7 + peak_) / 8);
+            if (exposures_ < 255) exposures_++;
+            retakes_ = 0;
+            minWait_ = 0;
+          }
           if (shot >= job.shots) {
             if (set.returnToStart && job.end != job.start) { phase = PH_RETURN; moveOwed_ = true; break; }
             phase = PH_IDLE; return {Want::FINISHED, 0, 0};
@@ -437,8 +541,58 @@ class Sequencer {
  private:
   uint32_t since_ = 0;
   bool     moveOwed_ = false;
-  void enter(Phase p, uint32_t now) { phase = p; since_ = now; }
+  bool     holding_ = false, quiet_ = false;
+  uint32_t holdSince_ = 0, quietSince_ = 0;
+  uint32_t peak_ = 0, usual_ = 0, minWait_ = 0;
+  uint8_t  retakes_ = 0, exposures_ = 0;
+  void enter(Phase p, uint32_t now) {
+    phase = p; since_ = now;
+    if (p == PH_WAIT) { quiet_ = false; holding_ = false; }
+  }
 };
+
+// The level the quick reading shows with the rig at rest: mostly the sensor's
+// own noise, plus whatever the room never stops doing. It is the quietest
+// five-second average of the last minute, so that a minute of footsteps does
+// not raise it but a bench that always hums does.
+class RestLevel {
+ public:
+  static constexpr int      BUCKETS = 12;
+  static constexpr uint32_t BUCKET_MS = 5000;
+  void feed(uint32_t now, uint32_t level) {
+    if (!started_ || now - t0_ >= BUCKET_MS * BUCKETS * 2) { reset(); started_ = true; t0_ = now; }
+    while (now - t0_ >= BUCKET_MS) {                     // the five seconds are up: keep their average, start the next
+      mean_[head_] = n_ ? sum_ / n_ : NONE;
+      head_ = (head_ + 1) % BUCKETS;
+      mean_[head_] = NONE;
+      sum_ = 0; n_ = 0;
+      t0_ += BUCKET_MS;
+    }
+    if (level > 1000000u) level = 1000000u;              // (so that the sum cannot overflow)
+    if (n_ < 4000) { sum_ += level; n_++; }
+  }
+  bool known() const { return value() != NONE; }
+  // The rest level, or NONE if five seconds have not yet been heard.
+  uint32_t value() const {
+    uint32_t best = NONE;
+    for (int i = 0; i < BUCKETS; i++) if (mean_[i] < best) best = mean_[i];
+    return best;
+  }
+  void reset() { for (int i = 0; i < BUCKETS; i++) mean_[i] = NONE; head_ = 0; sum_ = 0; n_ = 0; started_ = false; }
+  static constexpr uint32_t NONE = 0xFFFFFFFFu;
+ private:
+  uint32_t mean_[BUCKETS] = { NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE };
+  uint32_t t0_ = 0, sum_ = 0, n_ = 0;
+  int      head_ = 0;
+  bool     started_ = false;
+};
+// The "still" line a stack goes by: the setting, or a quarter over the rest
+// level if that is higher. A line at or under the rest level would never be met.
+inline uint32_t stillLineInUse(uint32_t setting, uint32_t rest) {
+  if (rest == RestLevel::NONE) return setting;
+  const uint32_t over = rest + rest / 4;
+  return over > setting ? over : setting;
+}
 
 // ─────────────────────────────────────────────────────── the remote ──────────
 // What a button on the MJKZZ remote asks for. The names follow its manual.

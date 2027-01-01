@@ -314,6 +314,7 @@ void carrierCommand(const char* val);
 void carrierJson(String& out);
 bool carrierShutterHigh();
 uint8_t carrierTakeStackEnd();
+bool carrierPulseUnusual();
 bool sensorsPowerCycle();
 void carrierBeforeRestart();
 void railStop();
@@ -632,7 +633,9 @@ PSRAMCanvas16 vibPlotSprite(232, 104);
 // ring-down through the WAIT settle period — analysed immediately, no waiting.
 // It builds a short-block RMS envelope, fits an exponential decay -> tau + a
 // settle time; per-stack settle times pool into a 95th-percentile "suggested
-// wait". Passive only — the A4 watcher's behaviour is unchanged.
+// wait". Passive only — the A4 watcher's behaviour is unchanged. (The one
+// place the monitor acts on capture is the all-in-one board's stack
+// sequencer, in the carrier tab, which can go by vibFastRms.)
 //
 // VIB_SETTLE_BLOCKS sizes the window. Keep it a bit larger than the controller
 // WAIT (+ the move's own duration), but short enough not to reach back into the
@@ -1706,6 +1709,13 @@ std::atomic<uint32_t> vibTonePeak{0};      // strongest smoothed V+H spectral pe
 std::atomic<uint32_t> vibTonePeakRaw{0};   // same peak above the bare median, mg × 100 (tuning readout)
 std::atomic<uint32_t> vibState{0};         // 0 = calm, 1 = moderate, 2 = strong
 std::atomic<uint32_t> vibSuggestedWait{0}; // advisory settle wait, ms
+// A quick reading for the rail's "wait until it is still" (all-in-one board):
+// the RMS over the last tenth of a second of everything the accelerometer
+// feels but gravity, up and down and sideways together; the worst such tenth
+// since vibTask last read the sensor (every 30 ms). The other levels come from
+// the spectrum, over more than a second, which is too slow to hold a shutter on.
+std::atomic<uint32_t> vibFastRms{0};       // mg × 100
+std::atomic<uint32_t> vibFastMs{0};        // millis() when it was last published; stale = the monitor is off
 std::atomic<uint32_t> vibSpecSeq{0};       // bumped each time a new FFT spectrum is published
 std::atomic<uint32_t> vibPulseSeq{0};      // bumped by loop() / RUN TEST on each shutter pulse
 std::atomic<uint32_t> vibStackStartSeq{0}; // bumped by loop() when a focus stack begins
@@ -1738,6 +1748,11 @@ std::atomic<uint32_t> vibSettleTauMs{0};   // last fitted decay constant τ, ms
 // 2/3 freeze the arrays until the next stack start, so /vibhist is race-free
 // after a stack ends.
 std::atomic<uint32_t> vibPulseFrameNum{0};   // stack frame # of this pulse; 0 = RUN TEST / not a stack
+// All-in-one board: this pulse came after the stack had waited for stillness,
+// or is a second go at a shaken picture. The window before it says nothing
+// about how long the rig takes to settle after a move, so it is kept out of
+// the suggested wait.
+std::atomic<uint32_t> vibPulseNoPool{0};
 std::atomic<uint32_t> vibPulseMs{0};         // millis() at the pulse edge
 
 // V12.6: TOF temperature compensation. Live FOV = kPx/(ctrlX·dist+ctrlY), so a
@@ -5646,6 +5661,12 @@ void vibTask(void *pvParameters) {
   // every pass costs more (in basis-discontinuity sidebands) than it earns.
   const float VIB_BASIS_REFRESH_COS = 0.9994f;   // ≈ 2°
   uint32_t newSamples = 0;         // samples drained since the last FFT
+  // The quick reading (vibFastRms): a running sum of squares over the last
+  // VIB_FAST_N samples, about a tenth of a second.
+  static const int VIB_FAST_N = 42;
+  static float fastSq[VIB_FAST_N];
+  int   fastHead = 0, fastFilled = 0;
+  float fastSum = 0.0f;
   // Fresh samples still owed before the next FFT may run — set to a full
   // window at boot and on every IMU wake so no spectrum is ever computed over
   // a splice of pre-power-down ring samples and new ones (the old dcG and the
@@ -5756,6 +5777,7 @@ void vibTask(void *pvParameters) {
         imuPoweredDown = true;
         vibBandRms.store(0, std::memory_order_relaxed);     // publish "off" to UI/telemetry
         vibHorizRms.store(0, std::memory_order_relaxed);
+        vibFastRms.store(0, std::memory_order_relaxed);     // (its readers go by vibFastMs, which now goes stale)
         vibDominant.store(0, std::memory_order_relaxed);
         vibState.store(0, std::memory_order_relaxed);
         vibTonePeak.store(0, std::memory_order_relaxed);    // VIBE CHECK meter input —
@@ -5777,6 +5799,7 @@ void vibTask(void *pvParameters) {
       if (ok) {
         imuPoweredDown = false;
         newSamples = 0; dcPrimed = false; basisInited = false;   // re-prime cleanly
+        memset(fastSq, 0, sizeof fastSq); fastSum = 0.0f; fastFilled = 0; fastHead = 0;
         warmup = VIB_FFT_SIZE; tonePrimed = false;               // no splice spectrum
       } else {
         Serial.println("[vib] IMU wake: I2C busy — retrying");
@@ -5852,6 +5875,7 @@ void vibTask(void *pvParameters) {
     // FIFO_CHUNK words so a large backlog can't monopolise the I²C bus and
     // stall VL53 ranging — sensorTask (higher priority) preempts and grabs the
     // mutex between chunks. Normal load (~13 words) fits in a single chunk.
+    float fastWorst = -1.0f;         // the worst tenth of a second in this pass, LSB; -1 = no sample this pass
     {
       const int FIFO_CHUNK = 16;     // words per mutex hold (~3 ms at 400 kHz)
       int  remaining = -1;           // -1 = FIFO_STATUS not yet read this pass
@@ -5896,6 +5920,26 @@ void vibTask(void *pvParameters) {
           float hvx = ax - vert*dcG[0]*ig;
           float hvy = ay - vert*dcG[1]*ig;
           float hvz = az - vert*dcG[2]*ig;
+          {
+            // The quick reading: this sample's size with gravity taken out (the
+            // vertical part and the horizontal part are at right angles).
+            const float sq = vert*vert + hvx*hvx + hvy*hvy + hvz*hvz;
+            fastSum += sq - fastSq[fastHead];
+            fastSq[fastHead] = sq;
+            fastHead = (fastHead + 1) % VIB_FAST_N;
+            if (fastFilled < VIB_FAST_N) fastFilled++;
+            // Adding and taking away leaves a rounding error behind for good
+            // after a hard knock (the sum is then a million times a quiet
+            // one, and a float cannot hold both). So once every turn of the
+            // ring the sum is made again from the ring itself, exactly.
+            if (fastHead == 0) {
+              fastSum = 0.0f;
+              for (int q = 0; q < VIB_FAST_N; q++) fastSum += fastSq[q];
+            }
+            if (fastSum < 0.0f) fastSum = 0.0f;
+            const float r = sqrtf(fastSum / (float)fastFilled);
+            if (r > fastWorst) fastWorst = r;
+          }
           int32_t hpx = (int32_t)lroundf(hvx*vibE1[0] + hvy*vibE1[1] + hvz*vibE1[2]);
           int32_t hpy = (int32_t)lroundf(hvx*vibE2[0] + hvy*vibE2[1] + hvz*vibE2[2]);
           if (hpx >  32767) hpx =  32767; else if (hpx < -32768) hpx = -32768;
@@ -5918,6 +5962,10 @@ void vibTask(void *pvParameters) {
         remaining -= chunk;
         if (remaining <= 0) stop = true;
       }
+    }
+    if (fastWorst >= 0.0f) {
+      vibFastRms.store((uint32_t)lroundf(fastWorst * VIB_MG_PER_LSB * 100.0f), std::memory_order_relaxed);
+      vibFastMs.store(millis(), std::memory_order_relaxed);
     }
 
     // ── Run an FFT once enough fresh samples have arrived ──
@@ -6303,7 +6351,7 @@ void vibTask(void *pvParameters) {
       // Frame 1's window is pre-stack bench activity and frame 0 is a RUN
       // TEST shot — publish their scalars but keep both out of the per-stack
       // suggested-wait pool.
-      if (!ringStale) vibAnalyzeSettle(startPos, fn > 1);
+      if (!ringStale) vibAnalyzeSettle(startPos, fn > 1 && !vibPulseNoPool.load(std::memory_order_relaxed));
       // V12.6: append the per-frame history record. frameNum 0 = RUN TEST /
       // non-stack pulse — never recorded. Records past the cap only advance
       // totalFrames so the report can say "N frames not recorded".
@@ -7570,9 +7618,12 @@ void loop() {
       if (vibTestActive) sequenceIsVibTest = true;   // test shots joined a sequence
     }
     if (currentMode == MAIN) drawStackShotCount();
-    // V12: note the shutter-pulse edge for passive settle-time analysis.
-    // Passive only — nothing here delays or gates the trigger path.
+    // V12: note the shutter-pulse edge for the settle-time analysis. Nothing
+    // here delays or gates the trigger path. (On the all-in-one board the
+    // stack sequencer in the carrier tab can hold a picture back for
+    // vibration; it goes by vibFastRms, not by anything in this watcher.)
     // V12.6: frame payload rides ahead of the release bump like ringPos.
+    vibPulseNoPool.store(carrierPulseUnusual() ? 1 : 0, std::memory_order_relaxed);
     vibPulseFrameNum.store(stackPulseCount, std::memory_order_relaxed);
     vibPulseMs.store(millis(), std::memory_order_relaxed);
     vibPulseRingPos = vibRawHead;
