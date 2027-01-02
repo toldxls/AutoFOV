@@ -10875,15 +10875,64 @@
         }
         // A recorded connection pile-up is the one thing here that isn't on the
         // screen itself (no room at 240 px) — point at COPY, which lists it.
+        // Sensor stalls are the same: the record of each one (who had the I2C
+        // bus, what the ToF task was doing) is too wide for this screen.
         const pile = ((s.net && s.net.faults) || []).length;
+        const stalls = (s.i2c && s.i2c.stalls) || 0;
         if (status) {
-            if (pile) {
-                status.innerText = pile + ' connection pile-up' + (pile > 1 ? 's' : '') + ' recorded — COPY has the details';
+            // One line of about 44 characters is all that fits: the names are
+            // shortened when both kinds are there.
+            const both = stalls && pile, found = [];
+            if (stalls) found.push(stalls + (both ? ' stall' : ' sensor stall') + (stalls > 1 ? 's' : ''));
+            if (pile) found.push(pile + (both ? ' pile-up' : ' connection pile-up') + (pile > 1 ? 's' : ''));
+            if (found.length) {
+                status.innerText = found.join(', ') + ' recorded: see COPY';
                 status.style.color = '#ffaa00';
             } else {
                 status.innerHTML = '&nbsp;';
             }
         }
+    }
+    // Text for the sensor-stall section of COPY (/diag i2c). The device files
+    // a record each time the ToF task's heartbeat goes 2 s stale: what the task
+    // was doing, which piece of code had the I2C bus and for how long, and how
+    // the slowest ToF cycle of the stall spent its time. Then the longest each
+    // piece of code has kept the bus this boot. Firmware from before this was
+    // recorded sends no i2c section, and the text says nothing.
+    function diagStallLines(b) {
+        const lines = [];
+        if (!b) return lines;
+        const sec = ms => (ms / 1000).toFixed(1) + ' s';
+        const rec = b.rec || [];
+        if (b.stalls) {
+            lines.push('sensor stalls this boot: ' + b.stalls +
+                       (b.stalls > rec.length ? ', the last ' + rec.length + ' kept' : '') + ' (newest first):');
+            rec.forEach(r => {
+                const when = r.t > 1750000000 ? new Date(r.t * 1000).toLocaleString() : 'clock not set';
+                const bus = r.by === 'nobody' ? 'nobody had the bus'
+                          : 'the bus was with "' + r.by + '", ' + sec(r.held) + ' by then';
+                const later = (r.byEnd === r.by) ? (r.by === 'nobody' ? '' : ' (' + sec(r.heldEnd) + ' when last seen)')
+                            : r.byEnd === 'nobody' ? ', then with nobody'
+                            : ', then with "' + r.byEnd + '" for ' + sec(r.heldEnd);
+                lines.push('  ' + when + '  up ' + diagFmtUptime(r.up) + '  ' +
+                           (r.open ? 'STILL GOING, ' + sec(r.ms) + ' so far' : 'lasted ' + sec(r.ms)) +
+                           '  ToF task was ' + r.doing + '; ' + bus + later);
+                if (!r.open) {
+                    const c = r.cycle || [0, 0, 0, 0], e = r.err || [0, 0, 0];
+                    lines.push('    slowest ToF cycle: waited ' + c[0] + ' ms for the bus, ready check ' + c[1] +
+                               ' ms, frame read ' + c[2] + ' ms, restart ' + c[3] + ' ms' +
+                               ((e[0] || e[1] || e[2]) ? '  (driver errors ' + e.join('/') + ')' : '') +
+                               '  bus errors +' + (r.i2cErrs || 0) + '  ToF re-starts +' + (r.heals || 0) +
+                               '  longest gap in the main loop ' + (r.loopGap || 0) + ' ms');
+                }
+            });
+        }
+        const hold = (b.hold || []).filter(h => h[1] >= 20 || h[2]);
+        if (hold.length) {
+            lines.push('I2C bus, longest hold this boot: ' + hold.map(h =>
+                h[0] + ' ' + h[1] + ' ms' + (h[2] ? ' (gave up waiting ' + h[2] + 'x)' : '')).join(' · '));
+        }
+        return lines;
     }
     // Text for the connection section of COPY: what's open now, then each
     // recorded pile-up (/diag net.faults — the device files one when its
@@ -10943,6 +10992,7 @@
         lines.push('browser socket drops (persisted): ' + _wd.length + '  (+ ' + (wsDrops.length - _wd.length) + ' ridden-out freezes)' +
                    (_wd[0] ? '  (last code ' + _wd[0].code + ' ' + wsCodeCause(_wd[0].code, _wd[0].why) + ' at ' + fmtT(_wd[0].t) + ')' : ''));
         lines.push('max sensor stall: ' + ((s.maxSensorStallMs || 0) / 1000).toFixed(1) + 's');
+        diagStallLines(s.i2c).forEach(l => lines.push(l));
         diagNetLines(s.net).forEach(l => lines.push(l));
         if (s.crashPc) {
             lines.push('LAST CRASH: ' + (s.crashTask || '?') + ' @ pc ' + s.crashPc +

@@ -1817,6 +1817,73 @@ TaskHandle_t sensorTaskHandle;
 TaskHandle_t vibTaskHandle = nullptr;      // V12: vibration-monitor DSP task
 SemaphoreHandle_t i2cMutex;
 
+// ── Who has the I²C bus, and the sensor-stall record (1/2/27) ───────────────
+// The ToF task's heartbeat goes stale for seconds now and then and nobody
+// knows why (BACKLOG.md). So every take of i2cMutex goes through i2cLock(),
+// which notes which piece of code has the bus and since when, and every
+// release through i2cUnlock(), which keeps the longest hold per piece of code.
+// When loop() sees the heartbeat more than 2 s old it files a record: what the
+// ToF task was doing, who held the bus and for how long, and, once it is over,
+// how the slowest ToF cycle spent its time. GET /diag lists the last
+// I2C_STALL_KEEP records and the dashboard's COPY spells them out. RAM only:
+// a restart clears them. Nothing here acts on a stall; it only writes it down.
+enum { I2C_S_FREE = 0, I2C_S_SETUP, I2C_S_TOF_READ, I2C_S_IMU_FIFO, I2C_S_IMU_TEMP, I2C_S_IMU_RATE,
+       I2C_S_TOUCH, I2C_S_TOF_SLEEP, I2C_S_TOF_MODE, I2C_S_TOF_PROBE, I2C_S_TOF_RELOCK, I2C_S_TOF_REINIT,
+       I2C_S_CHARGER, I2C_S_EXPANDER, I2C_S_BUS_CHECK, I2C_S_SENSOR_POWER, I2C_S_COUNT };
+static const char* const I2C_SITE_NAME[I2C_S_COUNT] = {
+  "nobody", "start-up", "ToF read", "motion sensor buffer", "motion sensor temperature", "motion sensor on/off",
+  "touch", "ToF sleep/wake", "ToF mode change", "ToF probe", "ToF re-lock", "ToF re-start",
+  "charger chip", "expander", "bus check", "sensor power" };
+std::atomic<uint8_t>  i2cHolder{I2C_S_FREE};      // which of those has the bus now
+std::atomic<uint32_t> i2cTakeMs{0};               // millis() when it got it
+std::atomic<uint32_t> i2cMaxHoldMs[I2C_S_COUNT];  // the longest each has kept it, this boot
+std::atomic<uint32_t> i2cMissed[I2C_S_COUNT];     // times each gave up waiting for it
+static inline bool i2cLock(uint8_t site, TickType_t ticks) {
+  if (xSemaphoreTake(i2cMutex, ticks) != pdTRUE) {
+    i2cMissed[site].fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  i2cTakeMs.store(millis(), std::memory_order_relaxed);
+  i2cHolder.store(site, std::memory_order_release);
+  return true;
+}
+static inline void i2cUnlock() {
+  if (!i2cMutex) return;
+  const uint8_t site = i2cHolder.load(std::memory_order_relaxed);   // ours: we still hold the lock
+  if (site != I2C_S_FREE && site < I2C_S_COUNT) {
+    const uint32_t held = millis() - i2cTakeMs.load(std::memory_order_relaxed);
+    if (held > i2cMaxHoldMs[site].load(std::memory_order_relaxed))
+      i2cMaxHoldMs[site].store(held, std::memory_order_relaxed);
+  }
+  i2cHolder.store(I2C_S_FREE, std::memory_order_release);
+  xSemaphoreGive(i2cMutex);
+}
+// What the ToF task is doing, for the record: set by sensorTask as it goes.
+static const char* const TOF_PHASE_NAME[6] = {
+  "between reads", "waiting for the bus", "asking if a frame is ready", "reading a frame",
+  "restarting the measurement", "working on a frame" };
+std::atomic<uint8_t> tofPhase{0};
+// One ToF cycle's time on the bus: the wait for the lock, then its three
+// driver calls, with the error each call returned (0 = none). sensorTask keeps
+// the slowest cycle since the last record closed.
+struct TofCycle {
+  uint32_t total, waitMs, readyMs, readMs, clearMs;
+  int8_t   errReady, errRead, errClear;
+};
+struct I2cStallRec {
+  uint32_t epoch, uptimeSec, durMs;
+  uint32_t held0Ms, held1Ms;     // how long the holder had had the bus: when the stall was noticed, and when last seen
+  TofCycle cycle;                // the slowest ToF cycle of the stall (filled in when it is over)
+  uint32_t loopGapMs;            // the longest gap between two passes of loop() round the stall
+  uint16_t i2cErrs, heals;       // bus errors counted and ToF re-starts during it
+  uint8_t  phase, holder0, holder1, open;
+};
+static const uint8_t I2C_STALL_KEEP = 8;
+I2cStallRec  i2cStalls[I2C_STALL_KEEP];           // written by loop() only, under i2cStallMux
+uint32_t     i2cStallCount = 0;                   // how many this boot; the newest is [(count - 1) % KEEP]
+TofCycle     tofWorstCycle = {};                  // sensorTask writes, loop() reads and clears: under i2cStallMux
+portMUX_TYPE i2cStallMux = portMUX_INITIALIZER_UNLOCKED;
+
 unsigned long samplingStartTime = 0;
 long samplingSum = 0;
 int samplingCount = 0;
@@ -4356,10 +4423,10 @@ void handleSensorInfoTouch(TS_Point p) {
     if (sensorSleeping) {
       // Wake: re-apply config (timing budget + ROI) then restart.
       // Sensor is already stopped; applyHighReflConfig() only sets parameters.
-      if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+      if (i2cLock(I2C_S_TOF_SLEEP, pdMS_TO_TICKS(200))) {
         applyHighReflConfig();
         sensor.VL53L4CX_StartMeasurement();
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
         sensorEmaReset.store(true, std::memory_order_release);
         armTofRelock();         // cold wake → mark cold + schedule auto cure
         sensorSleeping = false;
@@ -4377,9 +4444,9 @@ void handleSensorInfoTouch(TS_Point p) {
       // confident-looking (sd 0.00) bogus point instead of the n=0 "asleep"
       // rejection they rely on.
       sensorDistTenths.store(0, std::memory_order_release);
-      if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+      if (i2cLock(I2C_S_TOF_SLEEP, pdMS_TO_TICKS(200))) {
         sensor.VL53L4CX_StopMeasurement();
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
       } else {
         sensorSleeping = false;
       }
@@ -5123,6 +5190,7 @@ void sensorTask(void *pvParameters) {
     // before any i2cMutex take, so a task blocked on the mutex/Wire never
     // refreshes it.
     sensorHeartbeatMs.store(millis(), std::memory_order_release);
+    tofPhase.store(0, std::memory_order_relaxed);     // between reads (the stall record reads this)
     if (!tofLastFrameMs) tofLastFrameMs = millis();   // arm the silence clock
 
     // V17b: reset EMA state after a sleep/wake cycle
@@ -5145,25 +5213,49 @@ void sensorTask(void *pvParameters) {
       continue;
     }
     uint8_t dataReady = 0;
-    if (xSemaphoreTake(i2cMutex, portMAX_DELAY)) {
+    // For the stall record: how this cycle's time on the bus is spent. The
+    // slowest cycle since the last record closed is kept in tofWorstCycle.
+    TofCycle cyc = {};
+    auto cycleDone = [&cyc]() {
+      cyc.total = cyc.waitMs + cyc.readyMs + cyc.readMs + cyc.clearMs;
+      portENTER_CRITICAL(&i2cStallMux);
+      if (cyc.total > tofWorstCycle.total) tofWorstCycle = cyc;
+      portEXIT_CRITICAL(&i2cStallMux);
+    };
+    tofPhase.store(1, std::memory_order_relaxed);     // waiting for the bus
+    uint32_t cycT = millis();
+    if (i2cLock(I2C_S_TOF_READ, portMAX_DELAY)) {
+      cyc.waitMs = millis() - cycT;
       // Re-check under the mutex: the sleep toggle can land between the check
       // above and this take. The sleep paths raise the flag BEFORE taking the
       // mutex to stop, so seeing it clear here means any concurrent stop will
       // run after we release — and seeing it set means we must not service a
       // latched data-ready (ClearInterrupt… would restart ranging).
       if (sensorSleeping.load(std::memory_order_acquire)) {
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
         continue;
       }
-      sensor.VL53L4CX_GetMeasurementDataReady(&dataReady);
+      tofPhase.store(2, std::memory_order_relaxed);   // asking if a frame is ready
+      cycT = millis();
+      cyc.errReady = sensor.VL53L4CX_GetMeasurementDataReady(&dataReady);
+      cyc.readyMs = millis() - cycT;
       if (dataReady) {
         VL53L4CX_MultiRangingData_t multiRangingData;
         // A failed result read leaves the driver's previous frame in the
         // output; processing it would republish stale data as new and, by
         // refreshing tofLastFrameMs, hide the bus fault from the 10 s heal.
+        tofPhase.store(3, std::memory_order_relaxed); // reading a frame
+        cycT = millis();
         VL53L4CX_Error rdErr = sensor.VL53L4CX_GetMultiRangingData(&multiRangingData);
-        sensor.VL53L4CX_ClearInterruptAndStartMeasurement();
-        xSemaphoreGive(i2cMutex); 
+        cyc.errRead = rdErr;
+        cyc.readMs = millis() - cycT;
+        tofPhase.store(4, std::memory_order_relaxed); // restarting the measurement
+        cycT = millis();
+        cyc.errClear = sensor.VL53L4CX_ClearInterruptAndStartMeasurement();
+        cyc.clearMs = millis() - cycT;
+        i2cUnlock();
+        cycleDone();
+        tofPhase.store(5, std::memory_order_relaxed); // working on the frame, off the bus
         if (rdErr != VL53L4CX_ERROR_NONE) {
           i2cErrCount.fetch_add(1, std::memory_order_relaxed);
           vTaskDelay(pdMS_TO_TICKS(10));
@@ -5425,8 +5517,11 @@ void sensorTask(void *pvParameters) {
           if (healStreak >= 3) {
             tofReinitReq.store(true, std::memory_order_release);
           } else {
+            tofPhase.store(4, std::memory_order_relaxed);   // restarting the measurement
+            cycT = millis();
             sensor.VL53L4CX_StopMeasurement();
-            sensor.VL53L4CX_StartMeasurement();
+            cyc.errClear = sensor.VL53L4CX_StartMeasurement();
+            cyc.clearMs = millis() - cycT;
           }
           tofSelfHealCount.fetch_add(1, std::memory_order_relaxed);
           // A restart is a re-reference: reset the EMA (stale scene must not
@@ -5438,7 +5533,8 @@ void sensorTask(void *pvParameters) {
           Serial.printf("[TOF] data-silence self-heal #%u: %s\n", (unsigned)healStreak,
                         healStreak >= 3 ? "full re-init requested" : "measurement restarted");
         }
-        xSemaphoreGive(i2cMutex); 
+        i2cUnlock();
+        cycleDone();
       }
     }
     vTaskDelay(pdMS_TO_TICKS(10)); 
@@ -5769,10 +5865,10 @@ void vibTask(void *pvParameters) {
     bool wantOff = vibAutoOff.load(std::memory_order_acquire);
     if (wantOff && !imuPoweredDown) {
       bool ok = false;
-      if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50))) {
+      if (i2cLock(I2C_S_IMU_RATE, pdMS_TO_TICKS(50))) {
         ok = imuWriteReg(LSM6DS_REG_FIFO_CTRL4, 0x00);  // FIFO → bypass (stop batching)
         lsm.setAccelDataRate(LSM6DS_RATE_12_5_HZ);       // idle: temp sensor stays alive
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
       }
       if (ok) {
         imuPoweredDown = true;
@@ -5786,15 +5882,15 @@ void vibTask(void *pvParameters) {
       }
     } else if (!wantOff && imuPoweredDown) {
       bool ok = false;
-      if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50))) {
+      if (i2cLock(I2C_S_IMU_RATE, pdMS_TO_TICKS(50))) {
         lsm.setAccelDataRate(LSM6DS_RATE_416_HZ);
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
         vTaskDelay(pdMS_TO_TICKS(30));                  // filter settle, mutex released
-        if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50))) {
+        if (i2cLock(I2C_S_IMU_RATE, pdMS_TO_TICKS(50))) {
           ok = imuWriteReg(LSM6DS_REG_FIFO_CTRL4, 0x00);  // bypass → flush stale samples
           delayMicroseconds(200);
           ok = imuWriteReg(LSM6DS_REG_FIFO_CTRL4, 0x06) && ok;   // back to continuous
-          xSemaphoreGive(i2cMutex);
+          i2cUnlock();
         }
       }
       if (ok) {
@@ -5816,7 +5912,7 @@ void vibTask(void *pvParameters) {
       uint32_t nowMs = millis();
       if (nowMs - lastTempMs >= 1000) {
         lastTempMs = nowMs;
-        if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(30))) {
+        if (i2cLock(I2C_S_IMU_TEMP, pdMS_TO_TICKS(30))) {
           uint8_t tb[2];
           if (imuReadRegs(LSM6DS_REG_OUT_TEMP_L, tb, 2) == 2) {
             int16_t raw = (int16_t)(tb[0] | (tb[1] << 8));
@@ -5824,7 +5920,7 @@ void vibTask(void *pvParameters) {
             if (tC > -20.0f && tC < 85.0f)
               gAmbientTempC10.store((uint32_t)lroundf(tC * 10.0f), std::memory_order_relaxed);
           }
-          xSemaphoreGive(i2cMutex);
+          i2cUnlock();
         }
       }
     }
@@ -5881,7 +5977,7 @@ void vibTask(void *pvParameters) {
       const int FIFO_CHUNK = 16;     // words per mutex hold (~3 ms at 400 kHz)
       int  remaining = -1;           // -1 = FIFO_STATUS not yet read this pass
       bool stop = false;
-      while (!stop && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(15)) == pdTRUE) {
+      while (!stop && i2cLock(I2C_S_IMU_FIFO, pdMS_TO_TICKS(15)) == pdTRUE) {
         if (remaining < 0) {
           uint8_t st[2];
           remaining = (imuReadRegs(LSM6DS_REG_FIFO_STATUS1, st, 2) == 2)
@@ -5959,7 +6055,7 @@ void vibTask(void *pvParameters) {
           vibRawHead = (vibRawHead + 1) % VIB_RAW_LEN;
           newSamples++;
         }
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
         remaining -= chunk;
         if (remaining <= 0) stop = true;
       }
@@ -6785,7 +6881,7 @@ void setup() {
   Wire.setClock(400000); 
   i2cMutex = xSemaphoreCreateMutex();
 
-  if (xSemaphoreTake(i2cMutex, portMAX_DELAY)) {
+  if (i2cLock(I2C_S_SETUP, portMAX_DELAY)) {
     if (!touch.begin(40)) { Serial.println("Couldn't start FT6206"); }
     sensor.begin();
     sensor.VL53L4CX_StopMeasurement();
@@ -6827,7 +6923,7 @@ void setup() {
         tofColdStartMs.store(0, std::memory_order_release);
     }
     imuSetup();              // V12: bring up the LSM6DSOX on the same I²C bus
-    xSemaphoreGive(i2cMutex);
+    i2cUnlock();
   }
 
 #if defined(ARDUINO_ARCH_ESP32)
@@ -7192,6 +7288,14 @@ void loop() {
     // without disrupting the device. A genuine full Core-1 freeze is still caught
     // by the loopTask hardware watchdog. Root cause under investigation — do not
     // re-enable the reboot without understanding why sensorTask stalls.
+    //
+    // The longest gap between two passes of loop(), in two 4 s buckets, so a
+    // stall record can say whether this core stopped too in the seconds round
+    // the stall (a stall is only noticed once it is 2 s old).
+    static uint32_t gapLastMs = 0, gapBucketMs = 0, gapCur = 0, gapPrev = 0;
+    if (gapLastMs && nowMs - gapLastMs > gapCur) gapCur = nowMs - gapLastMs;
+    gapLastMs = nowMs;
+    if (nowMs - gapBucketMs >= 4000) { gapBucketMs = nowMs; gapPrev = gapCur; gapCur = 0; }
     uint32_t hb = sensorHeartbeatMs.load(std::memory_order_acquire);
     if (hb && nowMs > 12000) {
       // SIGNED diff, freshly sampled: sensorTask (Core 0) and loop() (Core 1)
@@ -7209,6 +7313,68 @@ void loop() {
       // sensor task, not just a frozen number. Hysteresis: on at 3 s, off once
       // the heartbeat is fresh again.
       tofStalled = (stall > 3000) || (tofStalled && stall > 500);
+
+      // The stall record (I2cStallRec, by i2cMutex): opened when the heartbeat
+      // is 2 s old, kept up to date while it stays stale, closed once it is
+      // fresh again. It says what the ToF task was doing, which piece of code
+      // had the bus and for how long, and at the close how the slowest ToF
+      // cycle of the stall spent its time. Only plain memory is touched inside
+      // the critical sections.
+      static bool     recOpen = false;
+      static uint8_t  recAt = 0;
+      static uint32_t recErr0 = 0, recHeal0 = 0;
+      const uint32_t gapNow = gapCur > gapPrev ? gapCur : gapPrev;
+      if (stall > 2000) {
+        const uint8_t  who   = i2cHolder.load(std::memory_order_acquire);
+        const uint32_t held  = who != I2C_S_FREE ? millis() - i2cTakeMs.load(std::memory_order_relaxed) : 0;
+        const uint8_t  phase = tofPhase.load(std::memory_order_relaxed);
+        const uint32_t epoch = (uint32_t)time(nullptr);
+        if (!recOpen) {
+          recErr0  = i2cErrCount.load(std::memory_order_relaxed);
+          recHeal0 = tofSelfHealCount.load(std::memory_order_relaxed);
+        }
+        portENTER_CRITICAL(&i2cStallMux);
+        if (!recOpen) {
+          recAt = (uint8_t)(i2cStallCount % I2C_STALL_KEEP);
+          memset(&i2cStalls[recAt], 0, sizeof(I2cStallRec));
+          i2cStalls[recAt].epoch     = epoch;
+          i2cStalls[recAt].uptimeSec = nowMs / 1000;
+          i2cStalls[recAt].phase     = phase;
+          i2cStalls[recAt].holder0   = who;
+          i2cStalls[recAt].held0Ms   = held;
+          i2cStalls[recAt].open      = 1;
+          i2cStallCount++;
+          // Whatever slow cycle came before is not this stall's: the stalled
+          // cycle has not finished yet and will be the slowest from here on.
+          memset(&tofWorstCycle, 0, sizeof tofWorstCycle);
+        }
+        if ((uint32_t)stall > i2cStalls[recAt].durMs) i2cStalls[recAt].durMs = (uint32_t)stall;
+        i2cStalls[recAt].holder1 = who;
+        i2cStalls[recAt].held1Ms = held;
+        if (gapNow > i2cStalls[recAt].loopGapMs) i2cStalls[recAt].loopGapMs = gapNow;
+        portEXIT_CRITICAL(&i2cStallMux);
+        recOpen = true;
+      } else if (recOpen && stall < 500) {
+        const uint32_t errs  = i2cErrCount.load(std::memory_order_relaxed) - recErr0;
+        const uint32_t heals = tofSelfHealCount.load(std::memory_order_relaxed) - recHeal0;
+        portENTER_CRITICAL(&i2cStallMux);
+        i2cStalls[recAt].cycle   = tofWorstCycle;
+        i2cStalls[recAt].i2cErrs = (uint16_t)(errs  > 65535 ? 65535 : errs);
+        i2cStalls[recAt].heals   = (uint16_t)(heals > 65535 ? 65535 : heals);
+        if (gapNow > i2cStalls[recAt].loopGapMs) i2cStalls[recAt].loopGapMs = gapNow;
+        i2cStalls[recAt].open    = 0;
+        const I2cStallRec done = i2cStalls[recAt];
+        portEXIT_CRITICAL(&i2cStallMux);
+        recOpen = false;
+        Serial.printf("[SENSOR] stall over: %u ms, ToF task was %s, bus with %s for %u ms (then %s for %u ms); "
+                      "slowest cycle wait %u / ready %u / read %u / restart %u ms, errors %d/%d/%d; loop gap %u ms\n",
+                      (unsigned)done.durMs, TOF_PHASE_NAME[done.phase < 6 ? done.phase : 0],
+                      I2C_SITE_NAME[done.holder0 < I2C_S_COUNT ? done.holder0 : 0], (unsigned)done.held0Ms,
+                      I2C_SITE_NAME[done.holder1 < I2C_S_COUNT ? done.holder1 : 0], (unsigned)done.held1Ms,
+                      (unsigned)done.cycle.waitMs, (unsigned)done.cycle.readyMs, (unsigned)done.cycle.readMs,
+                      (unsigned)done.cycle.clearMs, done.cycle.errReady, done.cycle.errRead, done.cycle.errClear,
+                      (unsigned)done.loopGapMs);
+      }
     }
   }
 
@@ -7252,11 +7418,11 @@ void loop() {
       bool ready = true;
       if (tofRelockPhase == TOF_RELOCK_DWELL &&
           !sensorSleeping.load(std::memory_order_acquire)) {
-        if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+        if (i2cLock(I2C_S_TOF_RELOCK, pdMS_TO_TICKS(200))) {
           sensor.VL53L4CX_StopMeasurement();
           applyHighReflConfig();
           sensor.VL53L4CX_StartMeasurement();
-          xSemaphoreGive(i2cMutex);
+          i2cUnlock();
           sensorEmaReset.store(true, std::memory_order_release);
           Serial.println("[tof] self-heal during re-lock dwell: user config restored");
         } else {
@@ -7286,11 +7452,11 @@ void loop() {
   if (tofReinitReq.load(std::memory_order_acquire)) {
     if (sensorSleeping.load(std::memory_order_acquire)) {
       tofReinitReq.store(false, std::memory_order_release);   // slept meanwhile; wake restarts
-    } else if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+    } else if (i2cLock(I2C_S_TOF_REINIT, pdMS_TO_TICKS(200))) {
       const bool first = !tofFaultOpen;
       if (first) tofProbeRun(false);       // the chip's state BEFORE the reset touches it
       tofFullReinit();
-      xSemaphoreGive(i2cMutex);
+      i2cUnlock();
       tofReinitCount.fetch_add(1, std::memory_order_relaxed);
       tofReinitReq.store(false, std::memory_order_release);
       tofHealRelockReq.store(false, std::memory_order_release);
@@ -7365,11 +7531,11 @@ void loop() {
       if (sensorSleeping.load(std::memory_order_acquire)) {
         tofRelockPhase = TOF_RELOCK_IDLE; // slept mid-cycle: sensor is stopped and
                                           // the wake path reconfigs — nothing to undo
-      } else if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+      } else if (i2cLock(I2C_S_TOF_RELOCK, pdMS_TO_TICKS(200))) {
         sensor.VL53L4CX_StopMeasurement();
         applyHighReflConfig();            // back to the user's real mode
         sensor.VL53L4CX_StartMeasurement();
-        xSemaphoreGive(i2cMutex);
+        i2cUnlock();
         sensorEmaReset.store(true, std::memory_order_release);
         tofRelockPhase = TOF_RELOCK_IDLE;
         tofHot = true;                    // cured — main-screen tag flips to HOT
@@ -7389,11 +7555,11 @@ void loop() {
       // Never glitch a capture — device cal window, web temp-cal 2 s average,
       // or an active shutter sequence (the vib report stamps FOV at stack
       // end). The pending fire retries every pass until the way is clear.
-    } else if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+    } else if (i2cLock(I2C_S_TOF_RELOCK, pdMS_TO_TICKS(200))) {
       sensor.VL53L4CX_StopMeasurement();
       applyReflConfig(!highReflMode);     // into the OPPOSITE ROI/timing, without
       sensor.VL53L4CX_StartMeasurement(); //   disturbing the user's highReflMode
-      xSemaphoreGive(i2cMutex);
+      i2cUnlock();
       sensorEmaReset.store(true, std::memory_order_release);
       tofRelockDueMs   = 0;
       tofRelockPhase   = TOF_RELOCK_DWELL;
@@ -7725,7 +7891,7 @@ void loop() {
   TS_Point p;
   
   if (touchDetected || activelyTouching) {
-    if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(10))) {
+    if (i2cLock(I2C_S_TOUCH, pdMS_TO_TICKS(10))) {
       if (touch.touched()) {
         p = touch.getPoint();
         isTouched = true;
@@ -7748,7 +7914,7 @@ void loop() {
         pressConsumed = false;
       }
       touchDetected = false;
-      xSemaphoreGive(i2cMutex);
+      i2cUnlock();
     }
   }
   if (tintLifted) {

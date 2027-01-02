@@ -955,17 +955,17 @@ void remoteCodeSet(uint8_t act, uint16_t code) {
 uint8_t carrierLearning() { return irLearn; }
 
 // ─────────────────────────────────────────────────────── the charger ────────
-static bool i2cTake() { return i2cMutex == nullptr || xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(40)) == pdTRUE; }
-static void i2cGive() { if (i2cMutex) xSemaphoreGive(i2cMutex); }
+static bool i2cTake(uint8_t site) { return i2cMutex == nullptr || i2cLock(site, pdMS_TO_TICKS(40)); }
+static void i2cGive() { i2cUnlock(); }
 static bool i2cAck(uint8_t addr) {
-  if (!i2cTake()) return false;
+  if (!i2cTake(I2C_S_BUS_CHECK)) return false;
   Wire.beginTransmission(addr);
   const bool ok = Wire.endTransmission() == 0;
   i2cGive();
   return ok;
 }
 static bool pdReadReg(uint8_t reg, uint8_t& v) {
-  if (!pd.addr || !i2cTake()) return false;
+  if (!pd.addr || !i2cTake(I2C_S_CHARGER)) return false;
   Wire.beginTransmission(pd.addr);
   Wire.write(reg);
   bool ok = Wire.endTransmission(false) == 0 && Wire.requestFrom((int)pd.addr, 1) == 1;
@@ -979,7 +979,7 @@ static void pdAsk(uint8_t volts) {
   pd.askedVolts = code == 3 ? 15 : code == 2 ? 12 : 9;
   pd.askedAtMs = millis();
   pd.settled = false;
-  if (!pd.addr || !i2cTake()) return;
+  if (!pd.addr || !i2cTake(I2C_S_CHARGER)) return;
   Wire.beginTransmission(pd.addr);
   Wire.write(0x0A);
   Wire.write(code);
@@ -1027,7 +1027,7 @@ static const uint8_t XP_BLUE = 1u << 0, XP_TFT_RST = 1u << 1, XP_PD_GOOD = 1u <<
 static struct { bool present; bool blueWant, blueIs; uint8_t in, misses; uint32_t readMs, lookMs; } xp = { false, false, false, 0xFF, 0, 0, 0 };
 
 static bool xpWriteReg(uint8_t reg, uint8_t v, uint32_t waitMs) {
-  if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(waitMs)) != pdTRUE) return false;
+  if (i2cMutex && !i2cLock(I2C_S_EXPANDER, pdMS_TO_TICKS(waitMs))) return false;
   Wire.beginTransmission(XP_ADDR);
   Wire.write(reg);
   Wire.write(v);
@@ -1036,7 +1036,7 @@ static bool xpWriteReg(uint8_t reg, uint8_t v, uint32_t waitMs) {
   return ok;
 }
 static bool xpReadReg(uint8_t reg, uint8_t& v) {
-  if (!i2cTake()) return false;
+  if (!i2cTake(I2C_S_EXPANDER)) return false;
   Wire.beginTransmission(XP_ADDR);
   Wire.write(reg);
   bool ok = Wire.endTransmission(false) == 0 && Wire.requestFrom((int)XP_ADDR, 1) == 1;
@@ -1076,7 +1076,7 @@ static void xpService(uint32_t now) {
   }
   if (xp.blueWant != xp.blueIs) {
     // The bus busy is not a failure: the write is tried again on the next pass.
-    if (i2cMutex == nullptr || xSemaphoreTake(i2cMutex, 0) == pdTRUE) {
+    if (i2cMutex == nullptr || i2cLock(I2C_S_EXPANDER, 0)) {
       Wire.beginTransmission(XP_ADDR);
       Wire.write(XP_REG_OUT);
       Wire.write(xp.blueWant ? XP_BLUE : 0);
@@ -1110,7 +1110,7 @@ static void readSupply() {
 
 // Is anything at this I2C address? 1 yes, 0 no, -1 the bus was busy (so: don't know).
 static int8_t i2cProbe(uint8_t addr) {
-  if (!i2cTake()) return -1;
+  if (!i2cTake(I2C_S_BUS_CHECK)) return -1;
   Wire.beginTransmission(addr);
   const bool ok = Wire.endTransmission() == 0;
   i2cGive();
@@ -1273,7 +1273,7 @@ static void qtLowCb(void*) {
 // sensors through their data pins while their power is off. Returns holding
 // the bus's lock, or false if the lock could not be had.
 static bool busDown() {
-  if (i2cMutex == nullptr || xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(600)) != pdTRUE) return false;
+  if (i2cMutex == nullptr || !i2cLock(I2C_S_SENSOR_POWER, pdMS_TO_TICKS(600))) return false;
   Wire.end();
   // Clock first: with the clock low, moving data means nothing. The level is
   // set before the pin is made an output and again after: digitalWrite does
@@ -1329,7 +1329,7 @@ bool sensorsPowerCycle() {
   if (sensorSleeping.load(std::memory_order_acquire)) sensor.VL53L4CX_StopMeasurement();   // it was asleep by choice: leave it so
   imuSetup();
   if (imuPresent && sensorsAutoOff) { imuWriteReg(LSM6DS_REG_FIFO_CTRL4, 0x00); lsm.setAccelDataRate(LSM6DS_RATE_12_5_HZ); }   // idle, as the vibration task left it
-  xSemaphoreGive(i2cMutex);
+  i2cUnlock();
   // The distance sensor has had a real cold start: everything that treats one specially must know.
   tofReinitReq.store(false, std::memory_order_release);
   tofHealRelockReq.store(false, std::memory_order_release);
@@ -1427,7 +1427,7 @@ void carrierBeforeRestart() {
   if (g_prefsDirty) railSavePrefs();
 
   if (g_endHow == END_SLEEP) {
-    if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(600)) == pdTRUE) {
+    if (i2cMutex && i2cLock(I2C_S_SENSOR_POWER, pdMS_TO_TICKS(600))) {
       // The sensors keep their power through the sleep (QT_OFF cannot be held
       // high: that arms the board's reset), so they are put to rest instead:
       // the laser off, the accelerometer down. The lock is kept: nothing else
@@ -1458,7 +1458,7 @@ void carrierBeforeRestart() {
   delay(2000);
   Serial.println("[BOARD] the power cycle did not happen: restarting the ordinary way");
   busUp();
-  xSemaphoreGive(i2cMutex);
+  i2cUnlock();
 }
 
 // A button on the hand remote was just acted on: show the remote's menu, as the

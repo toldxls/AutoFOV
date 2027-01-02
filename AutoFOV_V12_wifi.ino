@@ -2302,6 +2302,47 @@ static void startFullServer() {
         doc["freeHeap"]   = ESP.getFreeHeap()    / 1024;
         doc["minHeap"]    = ESP.getMinFreeHeap() / 1024;
         doc["maxSensorStallMs"] = sensorMaxStallMs.load(std::memory_order_relaxed);
+        {   // Sensor stalls, newest first: what the I2C bus was doing each time
+            // the ToF task's heartbeat went 2 s stale (I2cStallRec in the main
+            // tab), then the longest each piece of code has kept the bus this
+            // boot. The dashboard's COPY spells both out.
+            I2cStallRec rows[I2C_STALL_KEEP]; uint32_t cnt;
+            portENTER_CRITICAL(&i2cStallMux);
+            memcpy(rows, i2cStalls, sizeof rows); cnt = i2cStallCount;
+            portEXIT_CRITICAL(&i2cStallMux);
+            JsonObject bus = doc["i2c"].to<JsonObject>();
+            bus["stalls"] = cnt;
+            JsonArray rec = bus["rec"].to<JsonArray>();
+            const uint32_t n = cnt < I2C_STALL_KEEP ? cnt : I2C_STALL_KEEP;
+            for (uint32_t k = 0; k < n; k++) {
+                const I2cStallRec& r = rows[(cnt - 1 - k) % I2C_STALL_KEEP];
+                JsonObject o = rec.add<JsonObject>();
+                o["t"]     = r.epoch;
+                o["up"]    = r.uptimeSec;
+                o["ms"]    = r.durMs;
+                o["open"]  = r.open;                       // 1 = still going on
+                o["doing"] = TOF_PHASE_NAME[r.phase < 6 ? r.phase : 0];
+                o["by"]    = I2C_SITE_NAME[r.holder0 < I2C_S_COUNT ? r.holder0 : 0];
+                o["held"]  = r.held0Ms;
+                o["byEnd"] = I2C_SITE_NAME[r.holder1 < I2C_S_COUNT ? r.holder1 : 0];
+                o["heldEnd"] = r.held1Ms;
+                JsonArray c = o["cycle"].to<JsonArray>();  // ms: wait for the bus, ready check, frame read, restart
+                c.add(r.cycle.waitMs); c.add(r.cycle.readyMs); c.add(r.cycle.readMs); c.add(r.cycle.clearMs);
+                JsonArray e = o["err"].to<JsonArray>();    // the ToF driver's error from the last three (0 = none)
+                e.add(r.cycle.errReady); e.add(r.cycle.errRead); e.add(r.cycle.errClear);
+                o["i2cErrs"] = r.i2cErrs;
+                o["heals"]   = r.heals;
+                o["loopGap"] = r.loopGapMs;
+            }
+            JsonArray hold = bus["hold"].to<JsonArray>();  // [who, longest hold ms, times it gave up waiting]
+            for (uint8_t i = 1; i < I2C_S_COUNT; i++) {
+                const uint32_t mx = i2cMaxHoldMs[i].load(std::memory_order_relaxed);
+                const uint32_t ms = i2cMissed[i].load(std::memory_order_relaxed);
+                if (!mx && !ms) continue;
+                JsonArray h = hold.add<JsonArray>();
+                h.add(I2C_SITE_NAME[i]); h.add(mx); h.add(ms);
+            }
+        }
         // V12.5.x health metrics (this session). #1 per-task free-stack bytes +
         // #3 fragmentation + #4/#5/#6 fault counters.
         uint32_t ss = stackFreeSensor.load(std::memory_order_relaxed);
@@ -3485,17 +3526,17 @@ static void handleWifiCommand(const char* key, const char* val) {
                                       // samplers average a frozen stale value —
                                       // see handleSensorInfoTouch's sleep path
 
-            if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+            if (i2cLock(I2C_S_TOF_SLEEP, pdMS_TO_TICKS(200))) {
                 sensor.VL53L4CX_StopMeasurement();
-                xSemaphoreGive(i2cMutex);
+                i2cUnlock();
             } else {
                 sensorSleeping = false;   // stop never ran — don't claim asleep
             }
         } else if (!wantSleep && sensorSleeping) {
-            if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200))) {
+            if (i2cLock(I2C_S_TOF_SLEEP, pdMS_TO_TICKS(200))) {
                 applyHighReflConfig();
                 sensor.VL53L4CX_StartMeasurement();
-                xSemaphoreGive(i2cMutex);
+                i2cUnlock();
                 sensorEmaReset.store(true, std::memory_order_release);
                 // V12.6: this was MISSING — the TFT wake path (handleSensorInfoTouch)
                 // has always armed the cure, so waking from the dashboard left the
@@ -3515,11 +3556,11 @@ static void handleWifiCommand(const char* key, const char* val) {
         bool prevRefl = highReflMode;
         highReflMode = (iVal != 0);
         if (!sensorSleeping && highReflMode != prevRefl) {
-            if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(500))) {
+            if (i2cLock(I2C_S_TOF_MODE, pdMS_TO_TICKS(500))) {
                 sensor.VL53L4CX_StopMeasurement();
                 applyHighReflConfig();
                 sensor.VL53L4CX_StartMeasurement();
-                xSemaphoreGive(i2cMutex);
+                i2cUnlock();
                 sensorEmaReset.store(true, std::memory_order_release);
             } else {
                 highReflMode = prevRefl;  // reconfig never ran — keep the old mode
@@ -3539,10 +3580,10 @@ static void handleWifiCommand(const char* key, const char* val) {
         const bool asleep = sensorSleeping.load(std::memory_order_acquire);
         const uint32_t lf = tofLastRealFrameMs.load(std::memory_order_acquire);
         const bool silent = !asleep && (!lf || millis() - lf > 3000);
-        bool got = xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(500));
+        bool got = i2cLock(I2C_S_TOF_PROBE, pdMS_TO_TICKS(500));
         if (got) {
             tofProbeRun(silent);
-            xSemaphoreGive(i2cMutex);
+            i2cUnlock();
             if (silent) {                       // a restart is a re-reference, like a heal
                 sensorEmaReset.store(true, std::memory_order_release);
                 armTofRelock();

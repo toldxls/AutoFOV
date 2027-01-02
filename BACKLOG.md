@@ -55,14 +55,63 @@ here never bump the version.
   the web TOF HEALTH screen. **Unproven:** that the soft reset revives a chip in
   that state — a record ending `NOT recovered` means wire XSHUT to a GPIO.
 - **sensorTask heartbeat stalls > 6 s** (I²C stall that self-recovers). The
-  self-heal reboot is disabled for this reason (`loop()` F3 block); only the
-  worst stall is recorded in `/diag`. Root cause unknown.
+  self-heal reboot is disabled for this reason (`loop()` F3 block). Root cause
+  unknown. Added 1/2/27: every take of `i2cMutex` goes through `i2cLock()`,
+  which names the piece of code that has the bus, and each stall over 2 s
+  files a record (RAM, the last 8, cleared by a restart): what the ToF task
+  was doing, who had the bus and for how long, how the slowest ToF cycle
+  spent its time (wait for the bus, ready check, frame read, restart), the
+  driver's error codes, and the longest gap in `loop()`. `/diag` has it under
+  `i2c`; DIAGNOSTICS → COPY prints it, with the longest each piece of code has
+  kept the bus. **Unproven:** all of it; built, not yet run on the instrument.
+  **Next:** flash it, wait for a stall, and read the record. It settles which
+  of three different faults this is:
+  - the ToF task *waiting for the bus* while something in `loop()` keeps it
+    (the record names what) → shorten that hold;
+  - the ToF task *inside a driver call* for seconds, holding the bus itself
+    → failed transactions adding up (each waits Wire's default 50 ms), so the
+    bus or the chip is at fault: see the timeout and recovery items below;
+  - the ToF task *between reads* with nobody on the bus → not I²C at all;
+    look at what else runs on Core 0.
+
+## I²C bus: what to do after the stall record has spoken (1/2/27)
+
+The bus is not short of capacity: by the code it is busy about a tenth of the
+time (the motion sensor's 416 samples a second are nearly all of it; the
+all-in-one board's expander and charger chip add well under 1 %). Its weakness
+is that one fault stops everything: one lock, and the ToF task waits for it
+with no time limit. In order:
+
+1. Read a stall record first (above). Nothing below is worth doing blind.
+2. Cut the traffic that is free to cut (safe whatever the record says):
+   - poll the ToF's data-ready at 20 to 25 Hz, not 100 (it makes 5 frames a
+     second);
+   - read the motion sensor's FIFO in one burst per pass, not one transaction
+     a sample (check the FIFO address-wrap behaviour first);
+   - in `vibTask`, copy the chunk out under the lock and do the per-sample
+     maths after releasing it.
+3. Contain a fault (also safe):
+   - give the ToF task a bounded wait for the lock, so a stuck holder is a
+     counted miss (`i2cMissed`) and not a frozen task;
+   - set Wire's timeout on purpose, shorter than the default 50 ms;
+   - clock the bus free when SDA is stuck low (`recoverI2CBus()` runs at
+     start-up and after the all-in-one board's sensor power cycle, never on a
+     live stall).
+4. Split the bus, FeatherS3[D] only, and only if the record shows one device
+   stalling another: the ToF and the motion sensor on the Feather's own QT
+   socket (GPIO 15 and 16, a second I²C controller the board leaves free),
+   the touch panel, expander and charger chip on the first. What it costs:
+   the sensor cable plugs into the Feather and not the board, so the case
+   opening moves; the board's `QT_OFF` switch no longer powers the sensors
+   (the Feather has its own switched 3.3 V there; not looked into); the
+   hand-wired instrument stays on one bus, so the code needs a bus per board.
 
 ## Needs a bench session
 
-- TOF data-ready is polled at 100 Hz for a 5 Hz sensor.
+- TOF data-ready is polled at 100 Hz for a 5 Hz sensor (see the I²C list
+  above, item 2).
 - IMU FIFO is read one 7-byte word per I²C transaction; a burst read needs a
-  check of the FIFO address-wrap behaviour first.
+  check of the FIFO address-wrap behaviour first (same list).
 - TFT layout eyes-on check from the 8/22/26 device-side batch (MEM_INFO rows,
   Z/T tags on MAIN, STACK DONE banner, REBOOT SURE?).
 - Reviewed 10/11/26 (whole codebase, nine slices): `sensorTask` / `vibTask`
