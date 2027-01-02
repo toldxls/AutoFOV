@@ -1,1 +1,1 @@
-{ "version": "12.7.89", "sha256": "e481d7d86a58184b82ca33fe1c253ace14de4b33245b42f73b2b1190ff81ca52", "bin": "firmware.bin", "commit": "ee18d85572ba4df5ec379908a3a233f87f9473f1" }
+{ "version": "12.7.90", "sha256": "4c9b4414b0807633b94fe1123ddf4d04e240b0b55be5064eb2e7bddc3290b2dc", "bin": "firmware.bin", "commit": "71ce499f02d9019710cedea27da4bca71cd78902" }
