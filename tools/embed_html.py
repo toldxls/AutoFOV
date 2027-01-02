@@ -231,14 +231,24 @@ def minify_inline(html):
 
     # 3. CSS (comment/whitespace only), HTML structural comments, and markup
     #    indentation — all while scripts are still sentinels, so JS is untouched.
+    #    rcssmin is used as installed if it is; if not, the copy of it kept in
+    #    tools/vendor (the same code in plain Python), so a Python upgrade that
+    #    leaves it uninstalled can no longer switch this step off unnoticed.
     try:
-        import rcssmin
+        try:
+            import rcssmin
+            cssnote = 'rcssmin'
+        except ImportError:
+            sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vendor'))
+            import rcssmin
+            cssnote = 'rcssmin, own copy'
         tmp = re.sub(
             r'<style\b([^>]*)>(.*?)</style>',
             lambda m: f'<style{m.group(1)}>{rcssmin.cssmin(m.group(2))}</style>',
             tmp, flags=re.S | re.I)
     except Exception as e:
         sys.stderr.write(f'WARNING: CSS minify skipped ({e})\n')
+        cssnote = 'off'
     tmp = re.sub(r'<!--.*?-->', '', tmp, flags=re.S)
     # Conservative whitespace collapse: drop leading indentation on every line
     # and squeeze inter-tag runs to ONE space (never zero — a space between
@@ -253,7 +263,7 @@ def minify_inline(html):
         r'\x00S(\d+)\x00',
         lambda m: '<script{0}>{1}</script>'.format(*minified[int(m.group(1))]),
         tmp)
-    note = f'js {jsnote}] [ws {wsnote}'
+    note = f'js {jsnote}] [css {cssnote}] [ws {wsnote}'
     return out, note
 
 with open(src, 'rb') as f:

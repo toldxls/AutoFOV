@@ -41,10 +41,11 @@ if [ "$APP_MAX_SIZE" -le 0 ]; then
 fi
 
 # Minify deps are optional — embed_html.py reports which it used on its status
-# line ([js terser|rjsmin|off] [ws on] [gz zopfli|gzip]); an un-minified embed
-# is ~100 KB gz LARGER (≈5 % of the OTA slot). Install once with:
+# line ([js terser|rjsmin|off] [css rcssmin|off] [ws on] [gz zopfli|gzip]); an
+# un-minified embed is ~100 KB gz LARGER (≈5 % of the OTA slot). Install once with:
 #   cd tools && npm install          (terser — the real JS minifier)
 #   pip3 install -r tools/requirements.txt   (rjsmin fallback, rcssmin, zopfli)
+# The CSS step needs no install: tools/vendor holds a copy of rcssmin.
 if [ ! -x tools/node_modules/terser/bin/terser ] && ! python3 -c "import rjsmin" 2>/dev/null; then
     echo "WARNING: no JS minifier found (terser or rjsmin) — HTML will embed un-minified (~100 KB gz larger)."
 fi
@@ -55,6 +56,10 @@ echo "$EMBED_OUT"
 case "$EMBED_OUT" in *"[js off"*)
     if [ -t 1 ]; then printf '\033[31m%s\033[0m\n' "WARNING: dashboard JS embedded UN-minified — see the embed line above"
     else echo "WARNING: dashboard JS embedded UN-minified — see the embed line above"; fi;;
+esac
+case "$EMBED_OUT" in *"[css off"*)
+    if [ -t 1 ]; then printf '\033[33m%s\033[0m\n' "WARNING: dashboard CSS embedded un-minified (about 7 KB gz larger) — see the embed line above"
+    else echo "WARNING: dashboard CSS embedded un-minified (about 7 KB gz larger) — see the embed line above"; fi;;
 esac
 # Pull the "vMAJOR.MINOR.PATCH" embed_html.py just stamped so we can name the
 # output .bin after it — the OTA picker shows the filename, so a versioned copy

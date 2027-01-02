@@ -2,7 +2,9 @@
 #
 # The dashboard is minified before it is gzip-embedded into the firmware.
 # JS: terser (preferred — `cd tools && npm install`, see tools/package.json),
-# falling back to rjsmin (comment/whitespace only). CSS: rcssmin. Compression:
+# falling back to rjsmin (comment/whitespace only). CSS: rcssmin (if it is not
+# installed, the copy in tools/vendor is used: same output, plain Python; on
+# Python 3.15 neither rcssmin nor rjsmin installs from here, 1/2/27). Compression:
 # zopfli emits a gzip-compatible stream a few % smaller than gzip -9.
 # embed_html.py reports what it used on its status line; without ANY JS
 # minifier the embed is ~100 KB gz larger (≈5 % of the OTA slot). Install:
