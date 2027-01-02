@@ -7,16 +7,18 @@ NETS:  net name  -> (short name, what the connection carries).
 Both are checked against circuit.py when the page is made, so a part or a
 connection added there without a note here stops the build.
 """
+import circuit
+
 
 PARTS = {
     # ------------------------------------------------------------ the Feather and the screen
     "J10": ("Feather socket, 12-pin row",
-            "A low strip of twelve sockets, 5 mm high and soldered by hand, that the Feather's shorter row of pins pushes into.",
+            f"A strip of twelve sockets, {circuit.SOCKET_H:g} mm high, that the Feather's shorter row of pins pushes into.",
             "Carries the Feather's 5 V input, the I2C wires to the sensors and touch panel, the screen's "
             "data/command line, the motor-enable and sensor-reset lines, one limit switch, the infrared receiver's output "
             "and the motor driver's fault line. Its pins come through to the back, over the screen's flat cable, and are snipped flush."),
     "J11": ("Feather socket, 16-pin row",
-            "A low strip of sixteen sockets, 5 mm high and soldered by hand, for the Feather's longer row of pins.",
+            f"A strip of sixteen sockets, {circuit.SOCKET_H:g} mm high, for the Feather's longer row of pins.",
             "Carries 3.3 V and ground from the Feather, the step and direction lines to the motor driver, "
             "the driver's serial line, the shutter output, the screen's SPI clock, data and select, the backlight, "
             "the red LED, one limit switch and the motor-supply measurement. Three of its pins stand over "
@@ -402,7 +404,7 @@ NEIGHBOURS = {
     "feather": ("The Feather (plugs in here)",
                 "The ESP32-S3 Feather: the computer that runs the AutoFOV firmware.",
                 "It reads the sensors, draws the screen, serves the web dashboard over WiFi, listens to the "
-                "remote, times the shutter and sends the motor its steps. It sits 7.5 mm above this board on "
+                f"remote, times the shutter and sends the motor its steps. It sits {circuit.SOCKET_H + 2.5:g} mm above this board on "
                 "the two socket strips."),
     "screen": ("The 2.8-inch touch screen (soldered on behind)",
                "Adafruit's 2.8-inch colour touch screen on its own small board.",

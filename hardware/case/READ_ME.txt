@@ -94,8 +94,10 @@ What is assumed and should be checked before or after the first print
   * The tallest thing on the Feather is taken as 5.5 mm (its battery socket).
     Measure the real one: FEATHER_TALLEST sets how deep the back shell is, and
     every millimetre it comes down is a millimetre off the case.
-  * The Feather is taken to sit 7.5 mm above the board: 5 mm sockets and the
-    2.5 mm of its own header plastic, with its pins cut short enough to seat.
+  * The Feather is taken to sit 7.5 mm above the board: low 5 mm sockets (the board
+    says how high; ordinary 8.5 mm ones would make it 11 mm and the case 3.5 mm
+    deeper, and case_view.html shows both) and the 2.5 mm of its own header
+    plastic, with its pins cut short enough to seat.
   * How far the Feather's USB socket stands past the end of its board is taken
     as up to 1.6 mm (FEATHER_USB_OUT), from its maker's picture. Measure it: the
     beam under its opening is that much thinner than the wall.

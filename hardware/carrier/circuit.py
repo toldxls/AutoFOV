@@ -120,9 +120,10 @@ N = {
     "QT": "C160404",                # JST SM04B-SRSS-TB(LF)(SN)
     "jack": "C95562",               # Korean Hroparts PJ-320D-4A, 3.5 mm, four contacts
     "camera jack": "C145820",       # Korean Hroparts PJ-226-4A, 2.5 mm, four contacts, 4 mm tall
-    # The Feather's two socket strips are fitted by hand: see SOCKET_H. (The 8.5 mm strips the
-    # board house could fit were C2897375, 1x12, and C2897379, 1x16: put those numbers back in
-    # J10 and J11, and SOCKET_H back to 8.5, to have them fitted again.)
+    # The Feather's two socket strips, ordinary 8.5 mm ones, which the board house fits: HCTL
+    # PM254-1-12-Z-8.5 and PM254-1-16-Z-8.5. They are used when SOCKET_H is 8.5; low 5 mm strips
+    # have no part number here and are fitted by hand (see SOCKET_H).
+    "socket 12": "C2897375", "socket 16": "C2897379",
     "motor header": "C7429673",     # ZX-XH2.54-4PWT: a JST XH pattern shrouded header, 4-way, surface-mount, side entry
     "IR receiver": "C511498",       # Vishay TSOP75238TR, 38 kHz, the side-view taping
     "100R": "C22775",
@@ -145,16 +146,21 @@ def tp(netname):
 # The Feather's two header rows in socket-pad order, pad 1 first. Read from
 # Adafruit's own board file for the Feather ESP32-S3; both Unexpected Maker
 # pinout cards show the same physical order.
-# How high the Feather's socket strips stand. Low ones, 5 mm against the usual 8.5, bring the
-# Feather 3.5 mm nearer the board and make the case that much thinner; the owner asked for them
-# (30 December 2026). The board house stocks 5 mm strips only up to ten positions, and by their
-# maker's drawing each is half a millimetre longer than its pins' spacing, so two cannot stand
-# end to end in one row; so these two strips are bought and soldered by hand (Adafruit's "short
-# Feather headers" are the 12 and 16 position pair). With a low socket the Feather's own pins,
-# 6 mm long as sold, have to be cut to about 4 mm or it rides high. The Feather's underside is
-# then 7.5 mm up; the tallest thing beneath it was the 3.5 mm camera jack, 5 mm, until revision 2.2-S
-# made that a 2.5 mm one (4 mm tall, from revision 2.3-S).
+# How high the Feather's socket strips stand: 5.0 (low ones, fitted by hand) or 8.5 (ordinary
+# ones, which the board house fits). Low ones bring the Feather 3.5 mm nearer the board and make
+# the case that much thinner (29.2 mm deep against 32.7: case_view.html shows both); the owner
+# asked for them on 30 December 2026. On 1 January 2027 he tried the order with ordinary ones
+# fitted ("just use normal headers"), then went back to low ones the same day: he buys them and
+# cuts their tails short before soldering them in.
+# The board house stocks 5 mm strips only up to ten positions, and by their maker's drawing each
+# is half a millimetre longer than its pins' spacing, so two cannot stand end to end in one row;
+# so low strips are bought and soldered by hand (Adafruit's "short Feather headers" are the 12
+# and 16 position pair). With a low socket the Feather's own pins, 6 mm long as sold, have to be
+# cut to about 4 mm or it rides high. The Feather's underside is then 7.5 mm up (11 mm on
+# ordinary sockets, with its pins as sold). Setting this to 8.5 puts the board house's strips on
+# the parts list; the copper is the same either way.
 SOCKET_H = 5.0
+SOCKETS_FITTED = SOCKET_H > 6.5                  # by the board house; low ones are not
 FEATHER_SHORT = ("BAT", "EN", "USB", "D13", "D12", "D11", "D10", "D9", "D6", "D5", "SCL", "SDA")
 FEATHER_LONG = ("RST", "3V", "pin3", "GND", "A0", "A1", "A2", "A3", "A4", "A5", "SCK", "MO", "MI", "RX", "TX", "pin16")
 FEATHER_USES = {
@@ -229,18 +235,18 @@ SCREEN_PARALLEL_ROW = ("GND",) + (None,) * 10 + ("GND",) + (None,) * 8
 
 PARTS = {
     # ---------------------------------------------------------------- the Feather, on two socket strips
-    # Single-row through-hole socket strips, one hole per Feather pin, low
-    # ones fitted by hand (see SOCKET_H). Their pins come through to the face
+    # Single-row through-hole socket strips, one hole per Feather pin (how
+    # high, and who fits them: see SOCKET_H). Their pins come through to the face
     # the screen is on. Some pins of one row stand over the screen's flat
     # cable (which, and how many, depends on the layout: make_board.py lists
     # them). A tail is about 3.2 mm long, so it stands 1.6 mm into the 2.5 mm
     # between the boards, 2.0 mm at worst; those pins' tails are to be
-    # snipped flush before the screen goes on, and since the strips are
-    # soldered by hand all the tails may as well be. (A two-row surface-mount strip
+    # snipped flush before the screen goes on, and all the tails may as well
+    # be. (A two-row surface-mount strip
     # was tried and dropped: it worked, but it let the Feather go in a row off.)
-    "J10": part(f"Socket 1x12, {SOCKET_H:g} mm high", "PinSocket_1x12_P2.54mm_Vertical", None,
+    "J10": part(f"Socket 1x12, {SOCKET_H:g} mm high", "PinSocket_1x12_P2.54mm_Vertical", N["socket 12"] if SOCKETS_FITTED else None,
                 {i + 1: FEATHER_USES.get(name) for i, name in enumerate(FEATHER_SHORT)}),
-    "J11": part(f"Socket 1x16, {SOCKET_H:g} mm high", "PinSocket_1x16_P2.54mm_Vertical", None,
+    "J11": part(f"Socket 1x16, {SOCKET_H:g} mm high", "PinSocket_1x16_P2.54mm_Vertical", N["socket 16"] if SOCKETS_FITTED else None,
                 {i + 1: FEATHER_USES.get(name) for i, name in enumerate(FEATHER_LONG)}),
 
     # ---------------------------------------------------------------- the screen, soldered on its two header rows

@@ -74,6 +74,10 @@ Before ordering
     5 mm high, bought separately and soldered by hand (Adafruit's 'short Feather
     headers', a 12 and a 16 position strip, are the pair). The board house stocks
     5 mm strips only up to ten positions, and two will not stand end to end.
+  * Order it GREEN. On a four-layer board the Economic assembly service is offered
+    in green only, 1.6 mm thick, with HASL or ENIG, for 2 to 50 boards and the
+    standard layer stack-up (the board house's own table, 1 January 2027). Any
+    other colour switches the form to Standard without saying why: white did.
   * Every part was chosen from those the board house allows on its Economic
     assembly service, which needs no rails on the board's edges. Economic is the
     only way this board can be assembled as it is: Standard wants rails and a
@@ -138,7 +142,7 @@ Putting it together, in this order
      Cut the Feather's own pins to about 4 mm below its header plastic (they are
      6 mm as sold), or it will not seat fully in sockets this low. Seated, its
      underside is 7.5 mm above this board; the tallest thing beneath it is the
-     optocoupler (U1), 3.5 mm.
+     camera jack, 4 mm.
      Before ordering, look at the screen you have: at the firmware's present
      rotation the TOP of the picture should be at the end away from the display's
      flat cable (the end with the 8-bit header row). The whole point of this

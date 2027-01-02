@@ -33,7 +33,7 @@ How the board is laid out:
                     the camera jack, the sensors' QT socket, the infrared
                     receiver looking out sideways, the motor socket, and USB-C
                     power. The Feather's own USB socket is on this edge too,
-                    7.5 mm up, over the QT socket: the one socket whose plug
+                    above the QT socket: the one socket whose plug
                     is small enough to leave a case a solid wall between the
                     two openings (a 3.5 mm plug's body under a USB-C plug's
                     does not).
@@ -562,10 +562,10 @@ for fp, y in ((J1, T * ROW_Y), (J2, -T * ROW_Y)):
 # keeps the power input and the 5 V converter where they were. There the short
 # row's twelve pins stand over the LCD's flat cable, and three of the long
 # row's over the screen's regulator and a capacitor, which are 1.3 mm tall at
-# most: every tail is snipped flush before the screen goes on. (The sockets are
-# soldered by hand, so that is no extra trouble.)
+# most: every tail is snipped flush before the screen goes on.
 #
-# The Feather is 7.5 mm above this board on its low sockets. The QT socket,
+# The Feather is 7.5 mm above this board on low sockets (11 mm on ordinary ones:
+# circuit.SOCKET_H). The QT socket,
 # the infrared receiver, the camera jack and part of the limit jack are
 # underneath it, and its USB plug goes in above the QT plug. The motor socket
 # and the motor driver are clear of it.
